@@ -58,6 +58,7 @@ export type PageView =
   | 'resonance'
   | 'wardrobe'
   | 'routes'
+  | 'navigation'
   | 'aggregator'
   | 'crop'
   | 'flower'

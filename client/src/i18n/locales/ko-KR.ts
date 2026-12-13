@@ -279,6 +279,9 @@ export default {
       "updated": "{{version}} 업데이트 완료",
       "gotIt": "확인"
   },
+  islandNavigation: {
+    title: '경로 탐색',
+  },
   aggregator: {
     reportRiskAction: "신고 유의사항",
     reportRiskBannerTitle: "시세 등록 및 신고 안내",

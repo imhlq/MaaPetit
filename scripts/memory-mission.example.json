@@ -1,0 +1,5 @@
+[
+  {"kind": "inspect", "item": 30051, "limit": 1, "optional": true},
+  {"kind": "pickup", "item": 30051, "limit": 2, "optional": true},
+  {"kind": "pickup", "item": 30050, "limit": 2, "optional": true}
+]

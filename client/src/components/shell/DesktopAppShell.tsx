@@ -54,6 +54,8 @@ export interface DesktopAppShellProps {
 
 type WorkbenchKey = 'crop' | 'flower' | 'cooking' | 'neighbor' | 'creature' | 'starsea';
 
+const NavigationMap = lazy(() => import('../navigation/NavigationMap'));
+
 export function DesktopAppShell({
   backgroundImageDataUrl,
   backgroundOpacity,
@@ -154,6 +156,8 @@ export function DesktopAppShell({
 
   const renderMainRoute = () => {
     switch (currentPage) {
+      case 'navigation':
+        return isTauri() ? <Suspense fallback={loadingFallback}><NavigationMap /></Suspense> : null;
       case 'aggregator':
         return (
           <Suspense

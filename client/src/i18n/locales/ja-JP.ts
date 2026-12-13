@@ -279,6 +279,9 @@ export default {
       "updated": "{{version}} に更新しました",
       "gotIt": "確認しました"
   },
+  islandNavigation: {
+    title: '移動タスク',
+  },
   aggregator: {
     reportRiskAction: "通報時の注意",
     reportRiskBannerTitle: "価格投稿・通報の注意",

@@ -33,6 +33,7 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "skip": ("F", "跳过／推进对话"),
     "jump": ("Space", "翻越"),
     "food": ("Z", "便携餐食"),
+    "precision_planting": ("T", "精准种植模式"),
     "cursor": ("Alt", "显示鼠标"),
     "stow_tool": ("R", "快速收起工具"),
     "slow_walk": ("LCtrl", "慢走"),

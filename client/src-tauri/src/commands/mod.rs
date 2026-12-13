@@ -4,6 +4,7 @@
 //! 所有核心业务命令均通过 `core_bridge` / `system` 薄封装委托给 `maapetit_core`。
 
 pub mod core_bridge;
+pub mod memory;
 pub mod debug_overlay;
 pub mod fishing_overlay;
 pub mod overlay_common;

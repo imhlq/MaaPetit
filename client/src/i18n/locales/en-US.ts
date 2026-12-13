@@ -279,6 +279,9 @@ export default {
       "updated": "Updated to {{version}}",
       "gotIt": "Got it"
   },
+  islandNavigation: {
+    title: 'Navigation',
+  },
   aggregator: {
     reportRiskAction: "Report Notice",
     reportRiskBannerTitle: "Price Posting & Reporting Notice",

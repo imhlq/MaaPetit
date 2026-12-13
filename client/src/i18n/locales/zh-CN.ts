@@ -279,6 +279,9 @@ export default {
       "updated": "已更新至 {{version}}",
       "gotIt": "知道了"
   },
+  islandNavigation: {
+    title: '寻路任务',
+  },
   aggregator: {
     reportRiskAction: "虚假举报须知",
     reportRiskBannerTitle: "菜价上报与举报提示",
