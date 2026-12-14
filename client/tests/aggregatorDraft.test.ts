@@ -149,7 +149,7 @@ describe('R96 storage and recovery', () => {
     savePublishDraft('vegetable_price', { vegetables: Array.from({ length: 55 }, (_, i) => ({ ...saved, gameUid: saved.authorUid, cropName: i ? '小麦' : '__proto__', price: '6'.repeat(50), note: 'n'.repeat(600) })) });
     const vegetables = loadPublishDraft('vegetable_price');
     expect(vegetables?.channel === 'vegetable_price' && vegetables.vegetables).toHaveLength(50);
-    if (vegetables?.channel === 'vegetable_price') expect(vegetables.vegetables[0]).toMatchObject({ cropName: '小麦', price: '6'.repeat(32), note: 'n'.repeat(500) });
+    if (vegetables?.channel === 'vegetable_price') expect(vegetables.vegetables[0]).toMatchObject({ cropName: '__proto__', price: '6'.repeat(32), note: 'n'.repeat(500) });
     savePublishDraft('featured_flower', { flowers: [{ flower: 'invalid', starCode: saved.starCode }] });
     expect(loadPublishDraft('featured_flower')).toMatchObject({ flowers: [{ flower: FEATURED_FLOWER_TYPES[0], starCode: saved.starCode }] });
     savePublishDraft('consignment', { consignments: [{ itemName: 'x'.repeat(120), itemCount: '2'.repeat(20) }] });

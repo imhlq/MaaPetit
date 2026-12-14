@@ -18,7 +18,7 @@ struct Reader {
 
 impl Drop for Reader {
     fn drop(&mut self) {
-        // Closing the parent's pipes also ends the private native reader.
+        // The desktop owns only its local client bridge.
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -32,7 +32,7 @@ impl Reader {
         if nav {
             cmd.args(["-I", "-B", "-X", "utf8", "scripts/memory-nav.py"]);
         } else {
-            cmd.args(["-I", "-B", "memory-reader/adapter.py", "serve"]);
+            cmd.args(["-I", "-B", "-X", "utf8", "scripts/memory-client.py"]);
         }
         #[cfg(windows)]
         {
@@ -79,7 +79,7 @@ impl Reader {
 
 #[tauri::command]
 pub async fn read_petit_memory(section: String) -> Result<Value, String> {
-    if !matches!(section.as_str(), "codex" | "market" | "shop" | "publication") {
+    if !matches!(section.as_str(), "cooking" | "codex" | "market" | "shop" | "publication") {
         return Err("section".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -96,7 +96,8 @@ pub async fn read_petit_memory(section: String) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn memory_navigation(action: String, point: Option<[f64; 2]>, ticket: Option<String>) -> Result<Value, String> {
-    if !matches!(action.as_str(), "map" | "route" | "go" | "close" | "survey" | "begin" | "step" | "stop") {
+    if !matches!(action.as_str(), "map" | "route" | "go" | "close" | "survey" | "begin" | "step" | "stop"
+        | "star_on" | "star_poll" | "star_catch" | "star_off") {
         return Err("action".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -108,7 +109,7 @@ pub async fn memory_navigation(action: String, point: Option<[f64; 2]>, ticket: 
         }
         let request = serde_json::json!({"action": action, "point": point, "ticket": ticket});
         let reader = slot.as_mut().ok_or("请刷新地图")?;
-        let reply = reader.request(&request.to_string(), if matches!(action.as_str(), "go" | "step") { 600 } else { 90 }).inspect_err(|_| { *slot = None; })?;
+        let reply = reader.request(&request.to_string(), if matches!(action.as_str(), "go" | "step" | "star_catch") { 600 } else { 90 }).inspect_err(|_| { *slot = None; })?;
         if let Some(error) = reply["error"].as_str() { return Err(error.to_owned()); }
         Ok(reply)
     }).await.map_err(|_| "导航异常")?

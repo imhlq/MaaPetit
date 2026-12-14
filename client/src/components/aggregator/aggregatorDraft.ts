@@ -1,11 +1,11 @@
 import type { AggregatorChannel, AggregatorIdentity } from '@/types/aggregator';
 import { normalizeStarCode } from '@/services/aggregatorService';
-import { DEFAULT_VEGETABLE_CROPS, FEATURED_FLOWER_TYPES, type VegetableRowInput } from './aggregatorUtils';
+import { FEATURED_FLOWER_TYPES, type VegetableRowInput } from './aggregatorUtils';
 
 export const PUBLISH_DRAFT_STORAGE_KEY = 'maapetit.aggregator.publishDrafts.v1';
 
 export type PublishDraft =
-  | { channel: 'shop'; names: string; identity?: AggregatorIdentity }
+  | { channel: 'shop'; names: string; memoryWindow?: string; identity?: AggregatorIdentity }
   | { channel: 'vegetable_price'; vegetables: VegetableRowInput[] }
   | { channel: 'featured_flower'; flowers: { flower: string; starCode: string }[] }
   | { channel: 'consignment'; consignments: { itemName: string; itemCount: string }[]; identity?: AggregatorIdentity }
@@ -29,7 +29,7 @@ const defaultVegetable = (identity: AggregatorIdentity): VegetableRowInput => ({
   starCode: identity.starCode, authorName: identity.authorName, gameUid: identity.authorUid,
   cropName: '小麦', price: '', note: '',
 });
-const crop = (value: unknown): string => typeof value === 'string' && DEFAULT_VEGETABLE_CROPS.includes(value) ? value : '小麦';
+const crop = (value: unknown): string => typeof value === 'string' ? clipped(value, 32) : '';
 const flower = (value: unknown): string => typeof value === 'string' && (FEATURED_FLOWER_TYPES as readonly string[]).includes(value) ? value : FEATURED_FLOWER_TYPES[0];
 const nonEmpty = (draft: PublishDraft): boolean => hasUnsavedPublishDraft(draft.channel, draft as unknown as Record<string, unknown>, { starCode: '', authorName: '', authorUid: '' });
 
@@ -38,7 +38,7 @@ function sanitizeDraft(channel: AggregatorChannel, value: unknown): PublishDraft
   const fresh = identityOf(value.identity);
   switch (channel) {
     case 'shop': {
-      const draft: PublishDraft = { channel, names: clipped(value.names, 4000), ...(fresh ? { identity: fresh } : {}) };
+      const draft: PublishDraft = { channel, names: clipped(value.names, 4000), ...(typeof value.memoryWindow === 'string' ? { memoryWindow: value.memoryWindow } : {}), ...(fresh ? { identity: fresh } : {}) };
       return draft.names.trim() || fresh ? draft : null;
     }
     case 'vegetable_price': {
@@ -50,6 +50,7 @@ function sanitizeDraft(channel: AggregatorChannel, value: unknown): PublishDraft
           authorName: clipped(row.authorName, 30),
           gameUid: clipped(row.gameUid ?? row.authorUid, 9),
           cropName: crop(row.cropName),
+          ...(typeof row.memoryWindow === 'string' ? { memoryWindow: row.memoryWindow } : {}),
           price: clipped(row.price, 32),
           note: clipped(row.note, 500),
         }];
@@ -136,7 +137,7 @@ export function buildPublishDraftIfDirty(channel: AggregatorChannel, form: unkno
   switch (channel) {
     case 'shop': {
       const names = clipped(form.names, 4000);
-      return names.trim() || identityChanged ? { channel, names, ...(identityChanged ? { identity } : {}) } : null;
+      return names.trim() || identityChanged ? { channel, names, ...(typeof form.memoryWindow === 'string' ? { memoryWindow: form.memoryWindow } : {}), ...(identityChanged || form.memoryWindow ? { identity } : {}) } : null;
     }
     case 'vegetable_price': {
       const vegetables = (Array.isArray(form.vegetables) ? form.vegetables : []).slice(0, 50).filter(ownObject).map(row => {
@@ -145,6 +146,7 @@ export function buildPublishDraftIfDirty(channel: AggregatorChannel, form: unkno
           authorName: clipped(row.authorName, 30),
           gameUid: clipped(row.gameUid ?? row.authorUid, 9),
           cropName: crop(row.cropName),
+          ...(typeof row.memoryWindow === 'string' ? { memoryWindow: row.memoryWindow } : {}),
           price: clipped(row.price, 32),
           note: clipped(row.note, 500),
         };

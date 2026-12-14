@@ -10,6 +10,7 @@
 
 import i18n from '@/i18n';
 import recipeData from '@resource-data/cuisine_recipes.json';
+import handbook from '@/data/handbook/cookingDetails.json';
 import { matchesPinyinQuery } from './pinyinSearch';
 import {
   calculateRecipeMaterialCost,
@@ -117,6 +118,8 @@ export type PantryQualityMode = 'ignore' | 'normal_only' | 'up_to_purple';
 export type RecipeSortMode = 'default' | 'stamina_desc' | 'efficiency_desc' | 'price_desc';
 
 export interface IngredientSlot {
+  /** 厨具对通用槽位的额外限制，已按该槽位品质筛选。 */
+  allowedItemIds?: readonly number[];
   /** 该槽位接受的任意一种食材或类别 ID */
   accepts: IngredientId[];
   /** 面向用户的槽位展示名 */
@@ -336,7 +339,24 @@ const SEARCH_SYNONYM_MAP: Readonly<Record<string, string>> = {
   '淡水鱼': '河鱼',
 };
 
-export const CUISINE_RECIPES: ReadonlyArray<CuisineRecipe> = recipeData as ReadonlyArray<CuisineRecipe>;
+// 与 recipe_inventory.drink_ingredients 一致，什锦饮只使用其他榨汁机
+// 配方明确列出的食材。保留每档配方自己的品质名单，避免用鱼类填充通用槽。
+const recipes = recipeData as ReadonlyArray<CuisineRecipe>;
+const slotLists: Readonly<Record<string, { slotItems: string[][] }>> = handbook.recipes;
+const drinkItems = new Set(recipes
+  .filter(recipe => recipe.appliance === 'juicer' && recipe.category !== 'free')
+  .flatMap(recipe => slotLists[recipe.name]?.slotItems.flat() ?? []));
+
+export const CUISINE_RECIPES: ReadonlyArray<CuisineRecipe> = recipes.map(recipe => {
+  if (recipe.appliance !== 'juicer' || recipe.category !== 'free') return recipe;
+  const ingredients = recipe.ingredients.map((slot, index): IngredientSlot => ({
+    ...slot,
+    label: '榨汁机食材',
+    accepts: ['any_fruit', 'any_veg', 'any_grain', 'flower', 'milk', 'mushroom'],
+    allowedItemIds: slotLists[recipe.name].slotItems[index].filter(id => drinkItems.has(id)).map(Number),
+  }));
+  return { ...recipe, ingredients };
+});
 
 function isZhLocale(): boolean {
   return (i18n.language || '').toLowerCase().startsWith('zh');
@@ -592,7 +612,7 @@ export function filterRecipes(options: RecipeFilterOptions): CuisineRecipe[] {
   return sortRecipes(filtered, options.sortBy ?? 'default', options.slotSelections);
 }
 
-function matchesQualityMode(recipe: CuisineRecipe, mode: PantryQualityMode): boolean {
+export function matchesQualityMode(recipe: CuisineRecipe, mode: PantryQualityMode): boolean {
   if (mode === 'ignore') return true;
   const maxQ = getMaxIngredientQuality(recipe);
   if (mode === 'normal_only') return maxQ === 'normal';

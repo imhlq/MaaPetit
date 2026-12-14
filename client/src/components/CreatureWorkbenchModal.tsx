@@ -1,9 +1,12 @@
+import { useBookProgress } from '@/hooks/useBookProgress';
+import type { Member } from '@/services/petitMemory';
+import { LoadCodex } from './handbook/LoadCodex';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { Pin, RotateCcw, Target } from 'lucide-react';
-import { useHandbookProgress } from '@/hooks/useHandbookProgress';
+import { readKnownProgress } from '@/utils/handbook';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { handbookName } from '@/utils/handbook';
 import {
@@ -124,11 +127,20 @@ export function CreatureWorkbenchModal({
   const [plannerArea, setPlannerArea] = useState<CreatureAreaFilter>('all');
   const [targetIds, setTargetIds] = useState<string[]>([]);
   const [pinnedPlans, setPinnedPlans] = useState<FarmingPlan[]>([]);
-  const { owned, toggle, mark, saveFailed } = useHandbookProgress(
-    'maapetit-creature-owned-v1',
-    IDS,
-    open,
+  const { owned, setOwned, saveFailed, status } = useBookProgress(
+    'creature', 'maapetit-creature-owned-v1', key => readKnownProgress(key, IDS), resolveMember,
   );
+  function mark(ids: readonly string[], checked: boolean) {
+    setOwned(previous => {
+      const next = new Set(previous);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }
+  const toggle = (id: string) => mark([id], !owned.has(id));
 
   const [filters, setFilters] = useState<CreatureFilters>(() => {
     const target = initialCreatureId ? creatureById.get(initialCreatureId) : undefined;
@@ -486,9 +498,10 @@ export function CreatureWorkbenchModal({
       headerExtra={
         isPage ? (
           <>
+            <LoadCodex status={status} />
             <HandbookProgressPill
-              label="生物收集"
-              current={owned.size}
+              label="本地规划"
+                current={status.manualCount}
               total={creatures.length}
             />
             {modeInHeader && modeChoice}
@@ -921,3 +934,5 @@ export function CreatureWorkbenchModal({
     </HandbookModal>
   );
 }
+
+function resolveMember(item: Member) { return IDS.has(String(item.id)) ? String(item.id) : undefined; }

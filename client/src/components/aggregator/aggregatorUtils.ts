@@ -16,6 +16,7 @@ import type {
   AggregatorEndpoint,
   AggregatorItem,
   AggregatorMutateResponse,
+  AggregatorMutateRequest,
 } from '@/types/aggregator';
 import { isTauri } from '@/utils/paths';
 import { matchesPinyinQuery } from '@/utils/pinyinSearch';
@@ -397,12 +398,26 @@ export function validateShopPublishInput(input: {
 }
 
 export interface VegetableRowInput {
+  memoryWindow?: string;
   starCode: string;
   authorName: string;
   gameUid: string;
   cropName: string;
   price: string;
   note: string;
+}
+
+export function vegetableRequests(rows: VegetableRowInput[], clientToken: string): AggregatorMutateRequest[] {
+  return rows.map(row => ({
+    action: 'create_vegetable_price',
+    data: {
+      type: 'vegetable_price', title: buildVegetableTitle(row.cropName, Number(row.price)),
+      content: buildVegetableContent(normalizeStarCode(row.starCode), row.gameUid, row.note),
+      authorName: row.authorName, starCode: normalizeStarCode(row.starCode), gameUid: row.gameUid,
+      additionalData: { cropName: row.cropName, price: Number(row.price), unit: '碎钱' },
+      authorClientToken: clientToken,
+    },
+  }));
 }
 
 export function validateVegetableRows(rows: VegetableRowInput[]): ValidationIssue | null {
@@ -418,7 +433,7 @@ export function validateVegetableRows(rows: VegetableRowInput[]): ValidationIssu
     });
     if (idError) return { ...idError, detail: String(i + 1) };
     const crop = row.cropName.trim();
-    if (!crop) return { field: 'cropName', code: 'crop_required', detail: String(i + 1) };
+    if (!DEFAULT_VEGETABLE_CROPS.includes(crop)) return { field: 'cropName', code: 'crop_required', detail: String(i + 1) };
     const priceNum = Number(row.price);
     if (!row.price.trim() || !Number.isFinite(priceNum) || !isValidCropPrice(crop, priceNum)) {
       const [min, max] = getCropPriceRange(crop);

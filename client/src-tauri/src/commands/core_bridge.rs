@@ -55,8 +55,9 @@ pub async fn aggregator_fetch(
 pub async fn aggregator_mutate(
     state: State<'_, Arc<AggregatorState>>,
     request: AggregatorMutateRequest,
+    expected_window: Option<String>,
 ) -> Result<AggregatorMutateResponse, AggregatorError> {
-    aggregator::aggregator_mutate_impl(&state, request).await
+    aggregator::aggregator_mutate_impl(&state, request, expected_window).await
 }
 
 #[tauri::command]

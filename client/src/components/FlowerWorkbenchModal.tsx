@@ -1,3 +1,6 @@
+import { useBookProgress } from '@/hooks/useBookProgress';
+import type { Member } from '@/services/petitMemory';
+import { LoadCodex } from './handbook/LoadCodex';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
@@ -6,7 +9,7 @@ import { FlowerBreedBoard } from './FlowerBreedBoard';
 import { HandbookBack, HandbookCard, HandbookChoice, HandbookLayoutToggle, HandbookMark, HandbookProgressPill, HandbookSearch, HandbookSection,
   handbookSelected, type HandbookLayout, type ProgressFilter } from './handbook/HandbookUI';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
-import { flowerPinyin, getFlowerDetails } from '@/utils/handbookFlowers';
+import { flowerTargets, flowerPinyin, getFlowerDetails } from '@/utils/handbookFlowers';
 import { matchesHandbookQuery, matchesProgress } from '@/utils/handbook';
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -179,13 +182,19 @@ function QuantityNumberInput({
   );
 }
 
+const flowerKeysByItem = new Map<number, string>();
+for (const { family, color } of flowerTargets.values()) {
+  const item = getFlowerDetails(family, color);
+  if (item) flowerKeysByItem.set(item.itemId, flowerKey(family, color));
+}
+
 const KNOWN_FLOWER_KEYS = new Set(FLOWER_FAMILIES.flatMap(({ id }) =>
   getFamilyColorTiers(id).map(({ color }) => flowerKey(id, color)),
 ));
 
-function loadOwnedSet(): Set<string> {
+function loadOwnedSet(key: string): Set<string> {
   try {
-    const raw = localStorage.getItem(OWNED_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
@@ -356,7 +365,9 @@ export function FlowerWorkbenchModal({
   useModalFocusTrap({ active: open && !isPage, containerRef: dialog, onEscape: detailColor ? () => setDetailColor(null) : onClose });
 
   // 收集进度（本地持久化）
-  const [owned, setOwned] = useState<Set<string>>(() => loadOwnedSet());
+  const { owned, setOwned, saveFailed, status } = useBookProgress(
+    'flower', OWNED_STORAGE_KEY, loadOwnedSet, resolveMember,
+  );
 
   // 双约束排阵求解器状态（默认：不限空间 + 数量约束基准）
   const [spaceMode, setSpaceMode] = useState<SpaceMode>('unbounded');
@@ -394,7 +405,6 @@ export function FlowerWorkbenchModal({
   const [manualCells, setManualCells] = useState<Array<FlowerPlantCell | null> | null>(null);
   const [isPainting, setIsPainting] = useState(false);
 
-  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open);
 
   const maxCountSaveFailed = useSaveWorkbenchProgress(MAX_COUNT_STORAGE_KEY, maxFlowerCount, open, String);
 
@@ -828,9 +838,10 @@ export function FlowerWorkbenchModal({
               </div>
             </div>
             <div className="mp-page-header-right">
+              <LoadCodex status={status} />
               <HandbookProgressPill
-                label="花色收集"
-                current={owned.size}
+                label="本地规划"
+                current={status.manualCount}
                 total={totalCatalogColors}
               />
             </div>
@@ -2936,3 +2947,5 @@ export function FlowerWorkbenchModal({
     document.body,
   );
 }
+
+function resolveMember(item: Member) { return flowerKeysByItem.get(item.id); }

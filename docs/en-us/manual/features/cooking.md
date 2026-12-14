@@ -30,7 +30,7 @@ Game stoves automatically fill ingredient slots with higher-rarity items once lo
 > Under **Purple & Below**, if you manually raise the in-game batch slider above 1x and a purple stack has fewer items left than the batch size, the stove may pull gold items into that final batch using the same confirmation dialog. Keep the slider at 1x (default) or leave spare purple stock if you want to keep gold items untouched.
 
 > [!TIP]
-> Looking for high-stamina dishes that require zero rare ingredients for AFK fishing? Open **Cooking Recipe Workbench -> Pantry Matcher**, pick the **Fishing Loop** preset, and keep **Ingredient Quality** set to `Normal Only (No Purple/Gold)`.
+> In **Cooking Recipe Workbench → Recipe recommendations**, read the inventory once, select unlocked dishes and normal ingredients, then sort by stamina to find everyday fishing rations.
 
 ## Shop Bulk Buy Ingredients
 

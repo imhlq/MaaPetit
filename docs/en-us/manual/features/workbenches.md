@@ -57,11 +57,10 @@ Open **Cooking Recipe Workbench** to search and match all **165 cooking recipes*
 - **Recipes & Buffs**:
   - Search by dish name, ingredient, buff, tag, Neighbor, or quest source, and filter across **4** appliances, **7** recipe categories (with live counts), quality tiers, and **8** buff groups (*Fishing Power*, *Light Stealth*, *Mighty Chop*, *Mighty Sow*, *Swift Tilling*, *Spreading Joy*, *Mysterious Flavor*, and stamina-only dishes).
   - Toggle **Normal Ingredients Only** (ideal for AFK fishing rations) or **Unowned Only**, sort by stamina, stamina-per-item efficiency, or base **Dough** price, and check exact buff trigger rates (`40%`, `100%`, etc.) on each card.
-- **Pantry Matcher**:
-  - Uses a wide two-column layout: pick ingredients or categories you have on the left and inspect cookable dishes live on the right.
-  - Infers parent ingredient tags automatically (for example, *Sea Fish* satisfies *Fish* and *Savory*; *Blueberry* satisfies *Blue Fruit*, *Fruit*, and *Veggie*), provides four quick presets (*Fishing Loop*, *Beachcombing Loop*, *Fish + Common Crops*, and *Basic Farm Crops*), filters by `Normal Only (No Purple/Gold)` / `Up to Superior (Purple)` / `Any Quality`, and highlights **Missing Just 1 Ingredient** recipes.
-
-![Pantry Matcher: wide two-column real-time recipe matching](../../../images/cooking-pantry.png)
+- **Recipe recommendations** use an on-demand desktop inventory and collection snapshot. Filter by unlocked dishes for everyday cooking or locked dishes for discovery. If collection status cannot be verified, the inventory still supports browsing all fixed recipes.
+  - Search by dish or ingredient, filter by appliance, ingredient quality, category or buff, and sort by servings, stamina, efficiency, ingredient cost or original order. Switch between fully stocked recipes and recipes short by one unit.
+  - Each dish uses the full stock independently. The sample shows ingredients for one serving and the remaining quantities. Levels, quests and competing free-cooking recipes can affect the outcome.
+  - Filters and navigation reuse the snapshot. Refresh after changing inventory. Switching accounts clears the cached inventory.
 
 - **Collection**:
   - Tracks unlocked dishes by category and appliance, including a one-click **Select All Basic Recipes** helper stored locally.

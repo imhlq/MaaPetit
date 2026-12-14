@@ -1,3 +1,6 @@
+import { useBookProgress } from '@/hooks/useBookProgress';
+import type { Member } from '@/services/petitMemory';
+import { LoadCodex } from './handbook/LoadCodex';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
 import { MobileNavTrigger } from './shell/MobileNavTrigger';
@@ -142,7 +145,9 @@ export function CropWorkbenchModal({
   const [now, setNow] = useState(() => Date.now());
 
   // 持久化状态：种植等级、梦幻果王保底计数、153 种果实图鉴
-  const [ownedFruits, setOwnedFruits] = useState<Set<number>>(() => readKnownProgress(CROP_OWNED_KEY, KNOWN_FRUIT_IDS));
+  const { owned: ownedFruits, setOwned: setOwnedFruits, saveFailed, status } = useBookProgress(
+    'crop', CROP_OWNED_KEY, key => readKnownProgress(key, KNOWN_FRUIT_IDS), resolveMember,
+  );
   const [meta, setMeta] = useState<StoredCropMeta>(() => loadCropMeta());
   const plantingLevel = meta.plantingLevel;
   const pityCount = meta.pityCount;
@@ -197,7 +202,6 @@ export function CropWorkbenchModal({
     return () => window.clearInterval(timer);
   }, [open]);
 
-  const saveFailed = useSaveWorkbenchProgress(CROP_OWNED_KEY, ownedFruits, open);
   const metaSaveFailed = useSaveWorkbenchProgress(CROP_META_KEY, meta, open, JSON.stringify);
 
   const selectedCrop = useMemo(
@@ -385,9 +389,10 @@ export function CropWorkbenchModal({
               </div>
             </div>
             <div className="mp-page-header-right">
+              <LoadCodex status={status} />
               <HandbookProgressPill
-                label="果实图鉴"
-                current={ownedFruits.size}
+                label="本地规划"
+                current={status.manualCount}
                 total={totalFruitsCount}
               />
             </div>
@@ -1942,3 +1947,5 @@ export function CropWorkbenchModal({
     document.body,
   );
 }
+
+function resolveMember(item: Member) { return KNOWN_FRUIT_IDS.has(item.id) ? item.id : undefined; }

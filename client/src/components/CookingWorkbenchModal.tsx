@@ -1,3 +1,8 @@
+import { CookingRecommendations } from './CookingRecommendations';
+import { defaultCookingFilters } from '@/utils/cookingRecommendations';
+import { useBookProgress } from '@/hooks/useBookProgress';
+import type { Member } from '@/services/petitMemory';
+import { LoadCodex } from './handbook/LoadCodex';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useModalFocusTrap } from './ui/Modal';
 import { DialogFrame } from './ui/DialogFrame';
@@ -9,7 +14,6 @@ import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { cookingItems, cuisineById, recipeUsesItem } from '@/utils/handbookCooking';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { useSaveWorkbenchProgress } from '@/hooks/useSaveWorkbenchProgress';
 import clsx from 'clsx';
 import {
   BookOpen,
@@ -31,11 +35,7 @@ import {
   DISH_CATEGORIES,
   DISH_QUALITIES,
   LEGACY_RECIPE_ID_MAP,
-  PANTRY_GROUPS,
-  PANTRY_OPTIONS,
-  QUICK_PANTRY_PRESETS,
   filterRecipes,
-  findCraftableRecipes,
   formatMaterialCost,
   formatStaminaPerCoin,
   getApplianceLabel,
@@ -43,10 +43,6 @@ import {
   getBuffFamilySummary,
   getCategoryHint,
   getCategoryLabel,
-  getPantryGroupLabel,
-  getPantryOptionLabel,
-  getPantryPresetDescription,
-  getPantryPresetLabel,
   getQualityLabel,
   getRecipeBuffLabel,
   getRecipeMaterialCost,
@@ -62,9 +58,6 @@ import {
   type CuisineRecipe,
   type DishCategoryId,
   type DishQuality,
-  type IngredientId,
-  type IngredientSlot,
-  type PantryQualityMode,
   type RecipeSortMode,
 } from '@/utils/cuisineRecipes';
 import { useCuisineCustomStore } from '@/stores/cuisineCustomStore';
@@ -80,9 +73,9 @@ const OWNED_STORAGE_KEY = 'maapetit-cuisine-owned-v1';
 
 const VALID_RECIPE_IDS = new Set(CUISINE_RECIPES.map((r) => r.id));
 
-function loadOwnedRecipes(): Set<string> {
+function loadOwnedRecipes(key: string): Set<string> {
   try {
-    const raw = localStorage.getItem(OWNED_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -163,7 +156,6 @@ function RecipeCard({
   recipe,
   isOwned,
   onToggleOwned,
-  missingSlots,
   onOpen,
   slotSelections,
   onSlotSelect,
@@ -171,7 +163,6 @@ function RecipeCard({
   recipe: CuisineRecipe;
   isOwned: boolean;
   onToggleOwned: (id: string) => void;
-  missingSlots?: IngredientSlot[];
   onOpen: () => void;
   slotSelections: SlotSelections;
   onSlotSelect: (slotIndex: number, materialId: number | null) => void;
@@ -187,7 +178,6 @@ function RecipeCard({
     () => recipe.ingredients.map((slot) => getSlotCandidateMaterials(slot) as readonly MaterialPriceEntry[]),
     [recipe],
   );
-  const missingSet = useMemo(() => new Set(missingSlots ?? []), [missingSlots]);
   const displayName = getRecipeName(recipe);
   const displayNote = getRecipeNote(recipe);
   const priceTooltip = useMemo(() => {
@@ -307,7 +297,6 @@ function RecipeCard({
                   slot={slot}
                   candidates={slotCandidates[idx]}
                   selectedId={slotSelections[String(idx)] ?? null}
-                  missing={missingSet.has(slot)}
                   onSelect={(materialId) => onSlotSelect(idx, materialId)}
                 />
               </div>
@@ -371,18 +360,12 @@ export function CookingWorkbenchModal({
   const [customOnly, setCustomOnly] = useState(false);
   const [sortBy, setSortBy] = useState<RecipeSortMode>('default');
 
-  // Tab 2: 手头食材反查状态
-  const [selectedPantry, setSelectedPantry] = useState<Set<IngredientId>>(
-    () => new Set<IngredientId>(['any_fish', 'freshwater_fish', 'sea_fish']),
-  );
-  const [pantryQualityMode, setPantryQualityMode] = useState<PantryQualityMode>('normal_only');
-  const [pantryAppliance, setPantryAppliance] = useState<CookingApplianceId | 'all'>('all');
-  const [pantrySort, setPantrySort] = useState<RecipeSortMode>('stamina_desc');
-  const [pantryExactOnly, setPantryExactOnly] = useState(false);
-  const [showAllAlmostReady, setShowAllAlmostReady] = useState(false);
+  const [recommendationFilters, setRecommendationFilters] = useState(defaultCookingFilters);
 
   // Tab 3: 图鉴收集进度状态
-  const [owned, setOwned] = useState<Set<string>>(() => loadOwnedRecipes());
+  const { owned, setOwned, saveFailed, status } = useBookProgress(
+    'cooking', OWNED_STORAGE_KEY, loadOwnedRecipes, resolveMember,
+  );
   const [collectionCategory, setCollectionCategory] = useState<DishCategoryId | 'all'>('all');
   const [collectionUnownedOnly, setCollectionUnownedOnly] = useState(false);
 
@@ -395,7 +378,6 @@ export function CookingWorkbenchModal({
     void useCuisineCustomStore.getState().initialize();
   }, []);
 
-  const saveFailed = useSaveWorkbenchProgress(OWNED_STORAGE_KEY, owned, open);
 
   const [showResetAllConfirm, setShowResetAllConfirm] = useState(false);
   const lastAppliedJumpSeqRef = useRef<number>(0);
@@ -511,59 +493,6 @@ export function CookingWorkbenchModal({
     [buffFamily],
   );
 
-  const rawPantryResult = useMemo(
-    () =>
-      findCraftableRecipes(
-        selectedPantry,
-        pantryQualityMode,
-        pantrySort,
-        pantryAppliance,
-        cuisineCustom.dishes,
-      ),
-    [selectedPantry, pantryQualityMode, pantrySort, pantryAppliance, cuisineCustom.dishes],
-  );
-
-  const concreteSelectedPantry = useMemo(() => {
-    const categoryIds = new Set(PANTRY_OPTIONS.filter((o) => o.isCategory).map((o) => o.id));
-    return new Set([...selectedPantry].filter((id) => !categoryIds.has(id)));
-  }, [selectedPantry]);
-
-  const pantryResult = useMemo(() => {
-    if (concreteSelectedPantry.size === 0) return rawPantryResult;
-    const hasExplicitMatch = (recipe: CuisineRecipe) =>
-      recipe.ingredients.some((slot) => !slot.isCategory && slot.accepts.some((id) => concreteSelectedPantry.has(id)));
-    const process = <T extends { recipe?: CuisineRecipe } | CuisineRecipe>(
-      list: readonly T[],
-      getRecipe: (item: T) => CuisineRecipe,
-    ) => {
-      const filtered = pantryExactOnly ? list.filter((it) => hasExplicitMatch(getRecipe(it))) : list;
-      return [...filtered].sort(
-        (a, b) => Number(hasExplicitMatch(getRecipe(b))) - Number(hasExplicitMatch(getRecipe(a))),
-      );
-    };
-    return {
-      craftable: process(rawPantryResult.craftable, (r) => r),
-      almostReady: process(rawPantryResult.almostReady, (entry) => entry.recipe),
-    };
-  }, [rawPantryResult, concreteSelectedPantry, pantryExactOnly]);
-
-  const togglePantryItem = (id: IngredientId) => {
-    setSelectedPantry((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const applyPantryPreset = (presetId: string) => {
-    const preset = QUICK_PANTRY_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    setSelectedPantry(new Set(preset.ingredients));
-    setPantryQualityMode(preset.qualityMode);
-    setShowAllAlmostReady(false);
-  };
-
   const toggleOwned = (id: string) => {
     setOwned((prev) => {
       const next = new Set(prev);
@@ -621,10 +550,6 @@ export function CookingWorkbenchModal({
     [collectionCategory],
   );
 
-  const visibleAlmostReady = showAllAlmostReady
-    ? pantryResult.almostReady
-    : pantryResult.almostReady.slice(0, 8);
-
   if (!open) return null;
 
   const cookingTabs = [
@@ -632,7 +557,6 @@ export function CookingWorkbenchModal({
     {
       id: 'pantry',
       label: t('cookingWorkbench.tabPantry'),
-      badge: selectedPantry.size > 0 ? `${selectedPantry.size}` : undefined,
       icon: UtensilsCrossed,
     },
     {
@@ -673,11 +597,6 @@ export function CookingWorkbenchModal({
                         className={clsx('mp-rail-tab', active && 'is-active')}
                       >
                         <span>{item.label}</span>
-                        {item.id === 'pantry' && selectedPantry.size > 0 && (
-                          <span className="ml-1 text-xs tabular-nums opacity-75">
-                            ({selectedPantry.size})
-                          </span>
-                        )}
                       </button>
                     );
                   })}
@@ -685,9 +604,10 @@ export function CookingWorkbenchModal({
               </div>
             </div>
             <div className="mp-page-header-right">
+              <LoadCodex status={status} />
               <HandbookProgressPill
-                label="食谱收集"
-                current={owned.size}
+                label="本地规划"
+                current={status.manualCount}
                 total={totalRecipes}
               />
             </div>
@@ -766,8 +686,8 @@ export function CookingWorkbenchModal({
         {!isPage && detailRecipe ? <div key={detailRecipe.id}>
           <HandbookBack onBack={() => setDetailId(null)} />
           <CookingHandbookDetail recipe={detailRecipe} owned={owned} buff={<BuffBadge recipe={detailRecipe} />}
-            slotSelections={cuisineCustom.dishes[detailRecipe.id]}
-            onSelectSlot={(slotIndex, materialId) => selectCuisineMaterial(detailRecipe.id, slotIndex, materialId)}
+            slotSelections={tab === 'pantry' ? undefined : cuisineCustom.dishes[detailRecipe.id]}
+            onSelectSlot={tab === 'pantry' ? undefined : (slotIndex, materialId) => selectCuisineMaterial(detailRecipe.id, slotIndex, materialId)}
             onResetSlots={() => resetDishCustomSlots(detailRecipe.id)}
             onToggleOwned={() => toggleOwned(detailRecipe.id)} onRecipe={setDetailId} onNeighbor={onJumpToNeighbor}
             onIngredient={(id) => {
@@ -1158,285 +1078,14 @@ export function CookingWorkbenchModal({
             </div>
           )}
 
-          {/* ── Tab 2: 手头食材反查（宽屏左选食材、右实时看结果） ── */}
           {tab === 'pantry' && (
-            <div className="space-y-4">
-              {/* 顶部控制条：标题 + 快捷预设 + 品质/厨具/排序 */}
-              <div className="rounded-2xl border border-border bg-bg-primary p-4 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-text-primary">
-                      {t('cookingWorkbench.pantryTitle')}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-text-secondary">
-                      {t('cookingWorkbench.pantryDesc')}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPantry(new Set())}
-                    disabled={selectedPantry.size === 0}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-bg-secondary px-3 py-1.5 text-xs font-medium text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-40 transition-colors"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {t('cookingWorkbench.clearSelected', { count: selectedPantry.size })}
-                  </button>
-                </div>
-
-                {/* 一键场景预设 */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-text-secondary">
-                    {t('cookingWorkbench.quickPresets')}
-                  </span>
-                  {QUICK_PANTRY_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => applyPantryPreset(preset.id)}
-                      title={getPantryPresetDescription(preset)}
-                      className="rounded-lg border border-accent/35 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-accent/20 transition-colors"
-                    >
-                      {getPantryPresetLabel(preset)}
-                    </button>
-                  ))}
-                </div>
-
-                {/* 品质模式 + 厨具 + 排序 */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-medium text-text-secondary mr-1">
-                      {t('cookingWorkbench.ingredientQuality')}
-                    </span>
-                    {(
-                      [
-                        { id: 'normal_only', label: t('cookingWorkbench.qualityNormalOnly') },
-                        { id: 'up_to_purple', label: t('cookingWorkbench.qualityUpToPurple') },
-                        { id: 'ignore', label: t('cookingWorkbench.qualityIgnore') },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setPantryQualityMode(m.id)}
-                        className={clsx(
-                          'rounded-lg px-2.5 py-1 text-xs font-medium border transition-colors',
-                          pantryQualityMode === m.id
-                            ? clsx(handbookSelected, 'font-semibold')
-                            : 'bg-bg-secondary text-text-secondary border-border/60 hover:bg-bg-hover hover:text-text-primary',
-                        )}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setPantryAppliance('all')}
-                        className={clsx(
-                          'rounded-lg px-2 py-1 text-xs font-medium border transition-colors',
-                          pantryAppliance === 'all'
-                            ? clsx(handbookSelected, 'font-semibold')
-                            : 'bg-bg-secondary text-text-secondary border-border/60 hover:bg-bg-hover',
-                        )}
-                      >
-                        {t('cookingWorkbench.allAppliances')}
-                      </button>
-                      {COOKING_APPLIANCES.filter((app) => app.id !== 'any').map((app) => (
-                        <button
-                          key={app.id}
-                          type="button"
-                          onClick={() => setPantryAppliance(app.id)}
-                          className={clsx(
-                            'rounded-lg px-2 py-1 text-xs font-medium border transition-colors',
-                            pantryAppliance === app.id
-                              ? clsx(handbookSelected, 'font-semibold')
-                              : 'bg-bg-secondary text-text-secondary border-border/60 hover:bg-bg-hover',
-                          )}
-                        >
-                          {getApplianceLabel(app.id)}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-bg-secondary p-0.5">
-                      {(
-                        [
-                          { id: 'stamina_desc', label: t('cookingWorkbench.sortStaminaFirst') },
-                          { id: 'efficiency_desc', label: t('cookingWorkbench.sortEfficiencyFirst') },
-                          { id: 'price_desc', label: t('cookingWorkbench.sortPriceFirst') },
-                        ] as const
-                      ).map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => setPantrySort(s.id)}
-                          className={clsx(
-                            'rounded-md px-2 py-1 text-xs font-medium transition-colors',
-                            pantrySort === s.id
-                              ? clsx(handbookSelected, 'font-semibold')
-                              : 'text-text-secondary hover:text-text-primary',
-                          )}
-                        >
-                          {s.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 左右双栏：左侧选食材（宽屏吸附），右侧实时呈现匹配料理 */}
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
-                {/* 左侧：食材分组勾选 */}
-                <div className="rounded-2xl border border-border bg-bg-primary p-4 space-y-3 lg:col-span-5 lg:sticky lg:top-0 lg:max-h-[calc(90vh-220px)] lg:overflow-y-auto">
-                  {PANTRY_GROUPS.map((group) => {
-                    const opts = PANTRY_OPTIONS.filter((o) => o.group === group.id);
-                    return (
-                      <div key={group.id} className="space-y-1.5">
-                        <div className="text-xs font-semibold text-text-secondary">
-                          {getPantryGroupLabel(group.id)}
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {opts.map((opt) => {
-                            const active = selectedPantry.has(opt.id);
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => togglePantryItem(opt.id)}
-                                className={clsx(
-                                  'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors',
-                                  active
-                                    ? clsx(handbookSelected, 'font-semibold')
-                                    : opt.isCategory
-                                      ? 'border-dashed border-border bg-bg-secondary text-text-primary hover:border-accent/45 hover:bg-bg-hover'
-                                      : 'border-border/70 bg-bg-secondary text-text-secondary hover:border-accent/45 hover:bg-bg-hover hover:text-text-primary',
-                                )}
-                              >
-                                {active && <Check className="h-3 w-3 shrink-0" />}
-                                <span>{getPantryOptionLabel(opt)}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* 右侧：实时结果区 */}
-                <div className="space-y-4 lg:col-span-7">
-                  {/* 立即可做结果 */}
-                  <div className="rounded-2xl border border-accent/35 bg-accent/8 p-4 space-y-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <UtensilsCrossed className="h-4.5 w-4.5 text-accent" />
-                        <h3 className="text-base font-bold text-text-primary">
-                          {t('cookingWorkbench.craftableTitle', {
-                            count: pantryResult.craftable.length,
-                          })}
-                        </h3>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        {concreteSelectedPantry.size > 0 && (
-                          <label className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={pantryExactOnly}
-                              onChange={(e) => setPantryExactOnly(e.target.checked)}
-                              className="accent-accent h-3.5 w-3.5"
-                            />
-                            <span>{t('cookingWorkbench.pantryExactOnly')}</span>
-                          </label>
-                        )}
-                        {pantryQualityMode === 'normal_only' && pantryResult.craftable.length > 0 && (
-                          <span className="text-xs text-text-secondary">
-                            {t('cookingWorkbench.normalSupplyNote')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {selectedPantry.size === 0 ? (
-                      <p className="text-sm text-text-secondary">
-                        {t('cookingWorkbench.pantryEmptyPrompt')}
-                      </p>
-                    ) : pantryResult.craftable.length > 0 ? (
-                      <div className="grid grid-cols-1 gap-3">
-                        {pantryResult.craftable.map((recipe) => (
-                          <RecipeCard
-                            key={recipe.id}
-                            recipe={recipe}
-                            isOwned={owned.has(recipe.id)}
-                            onToggleOwned={toggleOwned}
-                            onOpen={() => setDetailId(recipe.id)}
-                            slotSelections={cuisineCustom.dishes[recipe.id] ?? {}}
-                            onSlotSelect={(slotIndex, materialId) =>
-                              selectCuisineMaterial(recipe.id, slotIndex, materialId)
-                            }
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-sm text-text-secondary">
-                        {t('cookingWorkbench.pantryNoMatch')}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* 只差 1 种食材即可制作 */}
-                  {selectedPantry.size > 0 && pantryResult.almostReady.length > 0 && (
-                    <div className="rounded-2xl border border-border bg-bg-primary p-4 space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-base font-bold text-text-primary">
-                            {t('cookingWorkbench.almostReadyTitle', {
-                              count: pantryResult.almostReady.length,
-                            })}
-                          </h3>
-                          <p className="mt-0.5 text-xs text-text-secondary">
-                            {t('cookingWorkbench.almostReadyDesc')}
-                          </p>
-                        </div>
-                        {pantryResult.almostReady.length > 8 && (
-                          <button
-                            type="button"
-                            onClick={() => setShowAllAlmostReady((v) => !v)}
-                            className="text-xs font-semibold text-text-primary hover:underline"
-                          >
-                            {showAllAlmostReady
-                              ? t('cookingWorkbench.collapsePartial')
-                              : t('cookingWorkbench.expandAllCount', {
-                                  count: pantryResult.almostReady.length,
-                                })}
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3">
-                        {visibleAlmostReady.map(({ recipe, missingSlots }) => (
-                          <RecipeCard
-                            key={recipe.id}
-                            recipe={recipe}
-                            isOwned={owned.has(recipe.id)}
-                            onToggleOwned={toggleOwned}
-                            onOpen={() => setDetailId(recipe.id)}
-                            missingSlots={missingSlots}
-                            slotSelections={cuisineCustom.dishes[recipe.id] ?? {}}
-                            onSlotSelect={(slotIndex, materialId) =>
-                              selectCuisineMaterial(recipe.id, slotIndex, materialId)
-                            }
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            <CookingRecommendations
+              filters={recommendationFilters}
+              onChange={setRecommendationFilters}
+              onOpen={setDetailId}
+              onSync={() => status.setPlanning(false)}
+              renderBuff={recipe => <BuffBadge recipe={recipe} />}
+            />
           )}
 
           {/* ── Tab 3: 图鉴收集进度 ── */}
@@ -1687,8 +1336,8 @@ export function CookingWorkbenchModal({
             recipe={detailRecipe}
             owned={owned}
             buff={<BuffBadge recipe={detailRecipe} />}
-            slotSelections={cuisineCustom.dishes[detailRecipe.id]}
-            onSelectSlot={(slotIndex, materialId) =>
+            slotSelections={tab === 'pantry' ? undefined : cuisineCustom.dishes[detailRecipe.id]}
+            onSelectSlot={tab === 'pantry' ? undefined : (slotIndex, materialId) =>
               selectCuisineMaterial(detailRecipe.id, slotIndex, materialId)
             }
             onResetSlots={() => resetDishCustomSlots(detailRecipe.id)}
@@ -1742,3 +1391,5 @@ export function CookingWorkbenchModal({
     document.body,
   );
 }
+
+function resolveMember(item: Member) { return VALID_RECIPE_IDS.has(item.name) ? item.name : undefined; }

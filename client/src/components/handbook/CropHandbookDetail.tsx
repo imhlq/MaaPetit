@@ -1,3 +1,4 @@
+import { useCollection, useRole } from '@/stores/collectionStore';
 import { useTranslation } from 'react-i18next';
 import { getRecipeName, LEGACY_RECIPE_ID_MAP } from '@/utils/cuisineRecipes';
 import { CROP_CATALOG, type CropDef } from '@/utils/cropPlanting';
@@ -31,9 +32,17 @@ interface Props {
 export function CropHandbookDetail({ crop, owned, onToggle, onRadiant, onRecipe }: Props) {
   const { t, i18n } = useTranslation();
   const detail = cropDetails[crop.seedId];
-  const knownRecipes = readKnownProgress('maapetit-cuisine-owned-v1', recipeIds);
+  const role = useRole();
+  const collection = useCollection(s => s.data);
+  const knownRecipes = readKnownProgress('maapetit-cuisine-owned-v1' + (role ? '.' + role : ''), recipeIds);
   for (const [oldId, id] of Object.entries(LEGACY_RECIPE_ID_MAP)) {
     if (knownRecipes.has(oldId)) knownRecipes.add(id);
+  }
+  if (collection) knownRecipes.clear();
+  for (const member of collection?.members ?? []) {
+    if (member.sub !== 401 || member.unlocked === null) continue;
+    if (member.unlocked) knownRecipes.add(member.name);
+    else knownRecipes.delete(member.name);
   }
   const recipes = recipesForCrop(crop.seedId);
   if (!detail) return null;

@@ -4,9 +4,11 @@
 /debug/
 /debug_exports/
 /logs/
+/replays/
 /python/
 /maafw/
 /*.exe
+/启动 MaaPetit.lnk
 /*.dll
 *.pdb
 
@@ -76,3 +78,5 @@ SKILL.md
 /.github/prompts/
 /.github/agents/
 .local/
+
+/memory-reader/

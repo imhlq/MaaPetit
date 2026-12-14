@@ -265,9 +265,10 @@ export async function aggregatorClearCache(endpoint?: AggregatorEndpoint): Promi
     devFallback = true; return devClient.clear(endpoint);
   }
 }
-export async function aggregatorMutate<T = unknown>(request: AggregatorMutateRequest): Promise<AggregatorMutateResponse<T>> {
+export async function aggregatorMutate<T = unknown>(request: AggregatorMutateRequest, expectedWindow?: string): Promise<AggregatorMutateResponse<T>> {
   normalizeAggregatorMutation(request);
-  if (isTauri()) return invoke('aggregator_mutate', { request });
+  if (isTauri()) return invoke('aggregator_mutate', expectedWindow ? { request, expectedWindow } : { request });
+  if (expectedWindow) throw new Error('Desktop required');
   if (import.meta.env.DEV && devFallback) return devClient.mutate<T>(request);
   // Probe availability with a read before a write: never retry a possibly accepted
   // mutation through another transport after a network failure.
@@ -339,7 +340,7 @@ export function normalizeAggregatorMutation(request: AggregatorMutateRequest) {
     }
     case 'create_vegetable_price': {
       const a = object(d.additionalData), cropName = requiredText(a, 'cropName', 32), price = a.price;
-      if (d.type !== 'vegetable_price' || a.unit !== '碎钱' || typeof price !== 'number' || !isValidCropPrice(cropName, price)) throw new Error('Invalid crop price');
+      if (!Object.prototype.hasOwnProperty.call(CROP_PRICE_RANGES, cropName) || d.type !== 'vegetable_price' || a.unit !== '碎钱' || typeof price !== 'number' || !isValidCropPrice(cropName, price)) throw new Error('Invalid crop price');
       path = '/tickets'; body = { ...identityFields(d, 'gameUid'), type: 'vegetable_price', title: requiredText(d, 'title', 200), content: requiredText(d, 'content', 4000, false), additionalData: { cropName, price, unit: '碎钱' }, authorClientToken: token('authorClientToken') }; invalidate = ['vegetable_prices', 'vegetable_export']; allowOwnerToken = true; break;
     }
     case 'create_featured_flowers': {

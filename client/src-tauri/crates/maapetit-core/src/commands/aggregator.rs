@@ -483,13 +483,13 @@ fn item_count(data: &Value) -> Result<u64, AggregatorError> {
         .filter(|v| *v > 0)
         .ok_or_else(|| AggregatorError::invalid("Invalid item count"))
 }
-fn crop_range(name: &str) -> (f64, f64) {
-    match name {
+fn crop_range(name: &str) -> Result<(f64, f64), AggregatorError> {
+    Ok(match name {
         "小麦" | "辣椒" | "水稻" => (6.0, 24.0),
         "番茄" | "菠萝" | "卷心菜" | "玉米" | "土豆" | "甜瓜" | "胡萝卜" | "茄子" | "黄瓜"
         | "草莓" => (12.0, 48.0),
-        _ => (0.0, 48.0),
-    }
+        _ => return Err(AggregatorError::invalid("Unsupported crop")),
+    })
 }
 fn list<'a>(data: &'a Value, key: &str) -> Result<&'a Vec<Value>, AggregatorError> {
     data.get(key)
@@ -541,7 +541,7 @@ fn normalize_mutation(r: &AggregatorMutateRequest) -> Result<Mutation, Aggregato
                 .get("price")
                 .and_then(Value::as_f64)
                 .ok_or_else(|| AggregatorError::invalid("Invalid crop price"))?;
-            let (min, max) = crop_range(&crop);
+            let (min, max) = crop_range(&crop)?;
             if !price.is_finite()
                 || price < min
                 || price > max
@@ -1142,8 +1142,25 @@ impl AggregatorState {
         &self,
         request: AggregatorMutateRequest,
     ) -> Result<AggregatorMutateResponse, AggregatorError> {
+        self.mutate_in_window(request, None).await
+    }
+    async fn mutate_in_window(
+        &self,
+        request: AggregatorMutateRequest,
+        expected: Option<String>,
+    ) -> Result<AggregatorMutateResponse, AggregatorError> {
         let mutation = normalize_mutation(&request)?;
         let _permit = self.upstream_semaphore.acquire().await.map_err(|_| AggregatorError::upstream(503, 0))?;
+        if let Some(key) = expected {
+            let endpoint = match request.action {
+                AggregatorAction::CreateShopItemsBatch => AggregatorEndpoint::ShopItems,
+                AggregatorAction::CreateVegetablePrice => AggregatorEndpoint::VegetablePrices,
+                _ => return Err(AggregatorError::invalid("Unexpected window guard")),
+            };
+            if key != window_key(endpoint, self.now()) {
+                return Err(window_error());
+            }
+        }
         // No automatic mutation retries. Never log bodies, tokens, or upstream URLs.
         let response = self
             .client
@@ -1532,8 +1549,9 @@ pub async fn aggregator_fetch_impl(
 pub async fn aggregator_mutate_impl(
     state: &AggregatorState,
     request: AggregatorMutateRequest,
+    expected_window: Option<String>,
 ) -> Result<AggregatorMutateResponse, AggregatorError> {
-    state.mutate(request).await
+    state.mutate_in_window(request, expected_window).await
 }
 
 /// 聚合图标 Base64 响应。
@@ -2168,6 +2186,29 @@ mod tests {
             }
         });
     }
+    #[test]
+    fn queued_memory_publish_stops_at_reset_before_network() {
+        runtime(async {
+            let (s, m) = fixture(None).await;
+            for (index, endpoint) in [(0, AggregatorEndpoint::ShopItems), (2, AggregatorEndpoint::VegetablePrices)] {
+                let (action, data, _, _) = mutation_cases().remove(index);
+                let request = AggregatorMutateRequest { action, id: None, data };
+                let permits = s.upstream_semaphore.acquire_many(2).await.unwrap();
+                let expected = window_key(endpoint, s.now());
+                let pending = s.mutate_in_window(request.clone(), Some(expected));
+                tokio::pin!(pending);
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut pending).await.is_err());
+                s.clock.fetch_add(86_400_000, Ordering::Relaxed);
+                drop(permits);
+                assert_eq!(pending.await.unwrap_err().code, "WINDOW_RESET");
+                assert!(m.requests.lock().unwrap().is_empty());
+                s.mutate_in_window(request, Some(window_key(endpoint, s.now()))).await.unwrap();
+                assert_eq!(m.requests.lock().unwrap().len(), 1);
+                m.requests.lock().unwrap().clear();
+            }
+        });
+    }
+
     #[test]
     fn all_fifteen_mutations_are_loopback_only_validated_and_invalidate_precisely() {
         runtime(async {

@@ -9,6 +9,8 @@ import { aggregatorFetch, aggregatorMutate, aggregatorWindowKey, getAggregatorCl
 import type { AggregatorChannel, AggregatorFetchRequest, AggregatorItem, AggregatorMutateRequest, WantedOffersData } from '@/types/aggregator';
 import { AGGREGATOR_CHANNELS, CHANNEL_ENDPOINT_MAP, CHANNEL_OWNER_ENDPOINT, CHANNEL_SITE_URLS, FEATURED_FLOWER_TYPES, PAGE_SIZE_OPTIONS, filterClientItems, sortClientItems, formatCountdownHMS, formatItemTimestamp, getItemAuthorName, getItemAuthorUid, getItemStarCode, getItemLikes, getItemOfferCount, getItemDisplayPrice, nextChannelResetMs, loadSavedViewMode, saveViewMode, copyTextToClipboard, openExternalUrl, getMyWantedOfferIds, setMyWantedOfferId, validateIdentityInput, type AggregatorViewMode, type LocalItemOrder } from './aggregator/aggregatorUtils';
 import { AggregatorDialog, Field, inputClass, buttonClass, primaryClass } from './aggregator/AggregatorDialog';
+import { MemoryCenter } from './aggregator/MemoryCenter';
+import { isTauri } from '@/utils/paths';
 import { IdentityDialog, IdentityFields, IdentitySwitcher, PublishDialog } from './aggregator/AggregatorForms';
 import { useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggregatorFeed';
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
@@ -16,7 +18,7 @@ import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { getAggregatorErrorKey, getVegetableReportTarget } from './aggregator/aggregatorUtils';
 
-type Overlay = { type: 'identity' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
+type Overlay = { type: 'memory' } | { type: 'identity' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
 const activeStatus = (item: AggregatorItem) => !['closed', 'fulfilled', 'sold_out', 'sold', 'completed'].includes(String(item.status ?? 'active'));
 
 export default function AggregatorPage() {
@@ -132,6 +134,7 @@ export default function AggregatorPage() {
         </div>
       </div>
       <div className="mp-page-header-right">
+        {isTauri() && <button className="mp-btn mp-btn-sm" onClick={() => setOverlay({ type: 'memory' })}>本星发布中心</button>}
         {isMobile ? (
           <>
             <button className="mp-icon-btn" disabled={feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')} aria-label={t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /></button>
@@ -277,7 +280,8 @@ export default function AggregatorPage() {
       </MobileSheet>
     )}
     {overlay?.type === 'identity' && <IdentityDialog onClose={() => setOverlay(null)} />}
-    {overlay?.type === 'publish' && <PublishDialog key={channel} channel={channel} onClose={() => setOverlay(null)} onPublished={published} />}
+    {overlay?.type === 'memory' && <MemoryCenter onClose={() => setOverlay(null)} refresh={() => void feed.load(true)} />}
+    {overlay?.type === 'publish' && <PublishDialog openCenter={() => setOverlay({ type: 'memory' })} key={channel} channel={channel} onClose={() => setOverlay(null)} onPublished={published} />}
     {overlay?.type === 'report_risk' && (
       <AggregatorDialog
         title={t('aggregator.reportRiskDialogTitle')}

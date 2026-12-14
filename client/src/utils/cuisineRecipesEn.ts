@@ -201,6 +201,7 @@ export const EN_SLOT_LABELS: Record<string, string> = {
   '百香果': 'Passion Fruit',
   '竹笋': 'Bamboo Shoot',
   '素菜/荤菜': 'Veggie / Savory',
+  '榨汁机食材': 'Juicer ingredient',
   '红色水果': 'Red Fruit',
   '红色蔬菜': 'Red Veggie',
   '绿色水果': 'Green Fruit',

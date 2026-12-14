@@ -201,7 +201,8 @@ export function getSlotPricingMaterials(slot: IngredientSlot): readonly Material
         }
       }
     }
-    result = merged;
+    const allowed = slot.allowedItemIds;
+    result = allowed ? merged.filter(item => allowed.includes(item.id)) : merged;
   }
   SLOT_PRICING_CACHE.set(slot, result);
   return result;
@@ -216,7 +217,9 @@ export function getSlotCandidateMaterials(slot: IngredientSlot): readonly Materi
   if (cached) return cached;
 
   let result: readonly MaterialPriceEntry[];
-  if (slot.quality !== 'normal') {
+  if (slot.allowedItemIds) {
+    result = slot.allowedItemIds.map(getMaterialById).filter((item): item is MaterialPriceEntry => !!item);
+  } else if (slot.quality !== 'normal') {
     result = filterByMinQuality(slot);
   } else {
     const matched: MaterialPriceEntry[] = [];

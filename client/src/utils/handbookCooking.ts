@@ -21,7 +21,16 @@ interface RecipeDetails {
   giftReactions: { neighborId: string; rules: { response: string; matchType: string; names: HandbookNames }[] }[];
 }
 
-export const cookingDetails: Readonly<Record<string, RecipeDetails>> = details.recipes;
+const recipeDetails: Record<string, RecipeDetails> = { ...details.recipes };
+for (const recipe of CUISINE_RECIPES) {
+  if (!recipe.ingredients.some(slot => slot.allowedItemIds)) continue;
+  const detail = recipeDetails[recipe.name];
+  recipeDetails[recipe.name] = {
+    ...detail,
+    slotItems: detail.slotItems.map((ids, i) => recipe.ingredients[i].allowedItemIds?.map(String) ?? ids),
+  };
+}
+export const cookingDetails: Readonly<Record<string, RecipeDetails>> = recipeDetails;
 export const cookingItems: Readonly<Record<string, { name: string; enName: string; price: number; quality: number }>> = details.items;
 export const cuisineById = new Map(CUISINE_RECIPES.map((recipe) => [recipe.id, recipe]));
 export const cuisineByName = new Map(CUISINE_RECIPES.map((recipe) => [recipe.name, recipe]));
