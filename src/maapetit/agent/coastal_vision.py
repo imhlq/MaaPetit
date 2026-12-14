@@ -1961,6 +1961,81 @@ def _has_nearby_bullseye_beacon(
     return False
 
 
+def _single_fish_nose(frame, cx, cy, *, solid_ring=False):
+    """Estimate the nose of one isolated silhouette from its broad body and narrow tail."""
+    h, w = frame.shape[:2]
+    x, y = int(cx), int(cy)
+    if x < 85 or y < 85 or x + 85 >= w or y + 85 >= h:
+        return None
+    ox, oy = x - 85, y - 85
+    crop = frame[oy:y + 86, ox:x + 86]
+    green = crop[:, :, 1]
+    if solid_ring:
+        # On cyan water a low-contrast fish loses green-red separation before
+        # it becomes appreciably darker. Reject the bright white ring and foam.
+        chroma = green.astype(np.int16) - crop[:, :, 2]
+        background = np.median(chroma)
+        if background > 30:
+            mask = ((chroma < .75 * background) & (green < np.median(green) * .99)).astype(np.uint8)
+            dark = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+            # Only bridge wider gaps underneath the central bobber glyph.
+            repaired = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+            dark[61:110, 61:110] |= repaired[61:110, 61:110]
+            nose = _nose_from_silhouette(dark, ox, oy, cx, cy)
+            if nose is not None:
+                return nose
+    dark = (green < 0.70 * np.median(green)).astype(np.uint8)
+    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    return _nose_from_silhouette(dark, ox, oy, cx, cy)
+
+
+def _nose_from_silhouette(dark, ox, oy, cx, cy):
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
+    candidates = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= 90) + 1
+    if len(candidates) != 1:
+        return None
+    label = candidates[0]
+    left, top, width, height, area = stats[label]
+    if area < 350 or max(width, height) > 105 or min(left, top, 171-left-width, 171-top-height) < 2:
+        return None
+    ys, xs = np.where(labels == label)
+    points = np.column_stack((xs + ox, ys + oy))
+    center = points.mean(axis=0)
+    if np.linalg.norm(center - (cx, cy)) > 62:
+        return None
+    values, axes = np.linalg.eigh(np.cov(points.T))
+    if values[1] < 2.4 * values[0]:
+        return None
+    axis = axes[:, 1]
+    along = (points - center) @ axis
+    lo, hi = np.percentile(along, [2, 98])
+    span = hi - lo
+    if not 32 <= span <= 105:
+        return None
+    # Compare body thickness away from both tips, where a flared tail fin can be wide.
+    position = (along - lo) / span
+    left_mass = np.count_nonzero((position >= .12) & (position <= .42))
+    right_mass = np.count_nonzero((position >= .58) & (position <= .88))
+    if max(left_mass, right_mass) < 1.35 * min(left_mass, right_mass):
+        return None
+    tip = hi + 4 if right_mass > left_mass else lo - 4
+    return tuple(center + axis * tip)
+
+
+def _visible_near_reticle(
+    x: float,
+    y: float,
+    reticle_xy: tuple[float, float] | None,
+    tracked_xy: tuple[float, float] | None,
+) -> bool:
+    if reticle_xy is None:
+        return True
+    rx, ry = reticle_xy
+    if ((x - rx) / 78.0) ** 2 + ((y - ry) / 54.0) ** 2 > 1.0:
+        return True
+    return tracked_xy is not None and math.hypot(x - tracked_xy[0], y - tracked_xy[1]) <= 26.0
+
+
 @timed_fn("recognition")
 def detect_fish_shadows(
     bgr: Frame,
@@ -1970,6 +2045,7 @@ def detect_fish_shadows(
     player_xy: tuple[float, float] = PLAYER_SCREEN_CENTER,
     tracker: CoastalAdaptiveTracker,
     exclude_xy: tuple[float, float] | None = None,
+    tracked_xy: tuple[float, float] | None = None,
     pier_mask: Frame | None = None,
     use_ai: bool = True,
 ) -> list[FishShadow]:
@@ -2006,7 +2082,7 @@ def detect_fish_shadows(
                 min_y=65,
                 max_y=max_y,
                 hud_mask=hud,
-                exclude_xy=exclude_xy,
+                exclude_xy=exclude_xy if tracked_xy is None else None,
                 water_mask=ocean_gate,
                 max_water_dist_px=22.0,
                 pier_mask=pier_mask,
@@ -2022,6 +2098,8 @@ def detect_fish_shadows(
             )
             filtered_ai: list[FishShadow] = []
             for d in ai_hits:
+                if tracked_xy is not None and not _visible_near_reticle(d.cx, d.cy, exclude_xy, tracked_xy):
+                    continue
                 if (
                     d.is_gold
                     and hsv_ai is not None
@@ -3141,6 +3219,44 @@ class CoastalVision:
             return CastReticle(state="miss", cx=rcx, cy=rcy, score=score, coverage=cls.confidence, transitions=30, inner_bright=0)
         return None
 
+    def _surf_solid_ring(self, crop, ox, oy, vertical_scale):
+        """Recover an already tracked solid white ellipse against cyan surf."""
+        red = crop[:, :, 2]
+        thin = cv2.morphologyEx(red, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        # White rings contribute to the red channel even where cyan foam clips blue.
+        # Exclude warm strokes from the invalid red reticle.
+        thin[red.astype(np.int16) > crop[:, :, 0].astype(np.int16) + 40] = 0
+        weights = np.minimum(thin, 80).astype(np.float32)
+        best_score = 48.0
+        best = None
+        for rx in range(50, 66, 2):
+            for aspect in (0.64, 0.68, 0.72):
+                ry = round(rx * aspect * vertical_scale)
+                kernel = np.zeros((2 * ry + 5, 2 * rx + 5), np.float32)
+                if kernel.shape[0] > red.shape[0] or kernel.shape[1] > red.shape[1]:
+                    continue
+                cv2.ellipse(kernel, (rx + 2, ry + 2), (rx, ry), 0, 0, 360, 1, 2)
+                scores = cv2.matchTemplate(weights, kernel / kernel.sum(), cv2.TM_CCORR)
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                if score > best_score:
+                    best_score = score
+                    best = (x + rx + 2, y + ry + 2, rx, ry)
+        if best is None:
+            return None
+        x, y, rx, ry = best
+        angles = np.arange(180) * (np.pi / 90)
+        samples = []
+        for offset in (-1, 0, 1):
+            xs = np.rint(x + (rx + offset) * np.cos(angles)).astype(np.intp)
+            ys = np.rint(y + (ry + offset) * np.sin(angles)).astype(np.intp)
+            samples.append(thin[ys, xs])
+        on = np.max(samples, axis=0) > 25
+        coverage = float(on.mean())
+        if coverage < 0.94 or min(q.mean() for q in np.split(on, 4)) < 0.86:
+            return None
+        return CastReticle("hit", ox + x, oy + y, best_score / 80, coverage,
+                           int(np.count_nonzero(on != np.roll(on, 1))), 0)
+
     @timed_fn("recognition")
     def detect_cast_reticle(
         self,
@@ -3360,6 +3476,12 @@ class CoastalVision:
             red_hit_local, _ = _scan_red_mask(red_local, require_ai=True)
             if red_hit_local is not None:
                 return red_hit_local
+        if hint_xy is not None and self._bobber_templates:
+            hx, hy = hint_xy
+            ox, oy = max(0, hx - 145), max(0, hy - 110)
+            crop = bgr[oy:min(h, hy + 111), ox:min(w, hx + 146)]
+            if crop.shape[0] >= 90 and crop.shape[1] >= 135:
+                return self._surf_solid_ring(crop, ox, oy, vertical_scale)
         return None
 
 
@@ -4092,7 +4214,9 @@ def _compute_steering_step(
 
     dist = math.hypot(target.x - ret.cx, target.y - ret.cy)
     in_micro_probe = isinstance(active, _MicroProbing) and ret.state in ("miss", "red")
-    start_micro_probe = isinstance(active, _ApproachTarget) and dist <= 34.0 and ret.state == "miss"
+    lead_x, lead_y = target.lead_offset(enabled=predictive_lead)
+    near_aim = math.hypot(target.x + lead_x - ret.cx, target.y + lead_y - ret.cy) <= 14.0 if lead_x or lead_y else dist <= 34.0
+    start_micro_probe = isinstance(active, _ApproachTarget) and near_aim and ret.state == "miss"
 
     if in_micro_probe or start_micro_probe:
         # Reticle reached the candidate centroid yet stayed dashed (not solid).
@@ -4119,7 +4243,6 @@ def _compute_steering_step(
             return _ExitNeedCancelPull(reason="on_target_miss", abort_triggered=False, target=target)
         return _SteeringMove(phase=probing, move=servo.probe_move(ret, probing))
 
-    lead_x, lead_y = target.lead_offset(enabled=predictive_lead)
     direct = (
         direct_first_move and target.live_synced and isinstance(phase, _ApproachTarget)
         and dist > _CAST_DIRECT_MIN_DISTANCE
@@ -4145,6 +4268,8 @@ def _execute_cancel_pull(
     """Drag reticle onto dry land (`red`) before release, allowing safe opportunistic hits."""
     reason = exit_state.reason
     target = exit_state.target
+    if reason == "network_disconnect":
+        return _ReleaseCancelled(reason=reason, on_red=False, target=target)
     debug_hud.update_fishing(
         phase="retreating",
         phase_label="取消抛竿 · 回拉落点",
@@ -4286,11 +4411,13 @@ _VerifiedHitOutcome = (
 class _DirectHitConfirmed:
     exit_state: _ExitHitLocked
     center_nudge_used: bool = False
+    lead_nudge_used: bool = False
 
 
 @dataclass(frozen=True)
 class _DirectHitSlipped:
     center_nudge_used: bool = False
+    lead_nudge_used: bool = False
 
 
 _DirectHitOutcome = _DirectHitConfirmed | _DirectHitSlipped
@@ -4352,18 +4479,20 @@ def _confirm_verified_hit(
     can_cast_without_detection = stable_lock and relocated is None and not wrong_quality
     if recheck_ret is not None and recheck_ret.state == "hit" and (nearby is not None or can_cast_without_detection):
         confirmed_target = cur_target
-        if nearby is not None:
-            edge_x, edge_y = nearby.cx - recheck_ret.cx, nearby.cy - recheck_ret.cy
+        nose = _single_fish_nose(frame, recheck_ret.cx, recheck_ret.cy, solid_ring=True)
+        point = nose if nose is not None else ((nearby.cx, nearby.cy) if nearby is not None else None)
+        if point is not None:
+            edge_x, edge_y = point[0] - recheck_ret.cx, point[1] - recheck_ret.cy
             edge_dist = math.hypot(edge_x, edge_y)
             if (
                 center_nudges_done == 0
                 and edge_dist >= _COASTAL_CAST_CENTER_MIN_OFFSET
                 and monotonic_fn() + _COASTAL_CAST_CENTER_RECHECK_HEADROOM_S < aim_deadline
             ):
-                step = min(_COASTAL_CAST_CENTER_STEP_FRACTION, _COASTAL_CAST_CENTER_MAX_STEP / edge_dist)
+                step = min(_COASTAL_CAST_CENTER_STEP_FRACTION, (28 if nose is not None else _COASTAL_CAST_CENTER_MAX_STEP) / edge_dist)
                 dx = round(edge_x * step * servo.gain_x)
                 dy = round(edge_y * step * servo.gain_y)
-                next_phase = _ApproachTarget(target=_TrackedFish.from_live(nearby, monotonic_fn()))
+                next_phase = _ApproachTarget(target=_TrackedFish.from_live(nearby, monotonic_fn())) if nearby is not None else phase
                 servo.send_single(runtime.controller, recheck_ret, dx, dy, move_fn=move_fn)
                 runtime.log(
                     f"抛竿前收心：鱼影偏离落点中心 {edge_dist:.0f}px，微调一次后重新确认。",
@@ -4376,7 +4505,8 @@ def _confirm_verified_hit(
                     sleep_s=_CAST_AIM_STEP_SETTLE_S,
                     center_nudge_used=True,
                 )
-            confirmed_target = _TrackedFish.from_live(nearby, now_t)
+            if nearby is not None:
+                confirmed_target = _TrackedFish.from_live(nearby, now_t)
         evidence.record_hit(frame, recheck_ret)
         runtime.log(
             "抛竿前复核：白实线附近仍有目标鱼影，松手抛竿。" if nearby is not None
@@ -4414,6 +4544,8 @@ def _confirm_direct_hit(
     now_t: float,
     track_coastal_target: bool,
     center_nudges_done: int,
+    lead_nudges_done: int,
+    predictive_lead: bool,
     runtime: RuntimeProtocol,
     servo: _ReticleServo,
     evidence: _AimEvidence,
@@ -4436,8 +4568,10 @@ def _confirm_direct_hit(
         and cur_target.source in ("ai_fish", "ai_gold")
         and (now_t - cur_target.last_seen_at) <= 0.45
     ):
-        edge_dx = cur_target.x - ret.cx
-        edge_dy = cur_target.y - ret.cy
+        nose = _single_fish_nose(frame, ret.cx, ret.cy, solid_ring=True)
+        aim_x, aim_y = nose or (cur_target.x, cur_target.y)
+        edge_dx = aim_x - ret.cx
+        edge_dy = aim_y - ret.cy
         edge_dist = math.hypot(edge_dx, edge_dy)
         lower_left_target = (
             track_coastal_target
@@ -4488,6 +4622,58 @@ def _confirm_direct_hit(
                 evidence.last_frame = nudge_res.last_frame
                 return _DirectHitSlipped(center_nudge_used=center_used)
 
+    # A bounded predictive nudge requires a fresh, consistent swimming vector.
+    if (
+        predictive_lead
+        and lead_nudges_done == 0
+        and cur_target is not None
+        and now_t - cur_target.last_seen_at <= 0.30
+        and cur_target.vel_samples >= 2
+        and cur_target.speed >= 32.0
+    ):
+        fish_speed_now = cur_target.speed
+        along_v = (
+            (ret.cx - cur_target.x) * cur_target.vx
+            + (ret.cy - cur_target.y) * cur_target.vy
+        ) / fish_speed_now
+        if along_v < 8.0:
+            lead_used = True
+            lead_d = min(32.0, fish_speed_now * 0.45)
+            aim_tx = cur_target.x + (cur_target.vx / fish_speed_now) * lead_d
+            aim_ty = cur_target.y + (cur_target.vy / fish_speed_now) * lead_d
+            # Keep the lead nudge strictly inside the solid-ring lock radius (~30 px)
+            # so we never throw a confirmed solid lock out into empty water.
+            ndx = int(max(-110, min(110, round((aim_tx - ret.cx) * servo.gain_x * 0.75))))
+            ndy = int(max(-85, min(85, round((aim_ty - ret.cy) * servo.gain_y * 0.75))))
+            if abs(ndx) >= 16 or abs(ndy) >= 16:
+                nudge_res = servo.try_nudge_with_rollback(
+                    runtime,
+                    ret,
+                    ndx,
+                    ndy,
+                    detect_reticle=detect_reticle,
+                    move_fn=move_fn,
+                )
+                if isinstance(nudge_res, _NudgeHit):
+                    evidence.record_hit(nudge_res.frame, nudge_res.ret)
+                    if nudge_res.rolled_back:
+                        runtime.log(
+                            f"抛竿落点实线命中鱼影（cov={nudge_res.ret.coverage:.2f}, tr={nudge_res.ret.transitions}），立即松手抛竿。",
+                            detail=True,
+                        )
+                    else:
+                        runtime.log(
+                            f"抛竿落点已带提前量实线命中游动鱼影（v={fish_speed_now:.0f}px/s），立即松手抛竿。",
+                            detail=True,
+                        )
+                    return _DirectHitConfirmed(
+                        exit_state=_ExitHitLocked(ret=nudge_res.ret, aim_frame=nudge_res.frame, target=cur_target),
+                        center_nudge_used=center_used,
+                        lead_nudge_used=True,
+                    )
+                evidence.last_frame = nudge_res.last_frame
+                return _DirectHitSlipped(center_nudge_used=center_used, lead_nudge_used=True)
+
     evidence.record_hit(frame, ret)
     runtime.log(
         f"抛竿落点实线命中鱼影（cov={ret.coverage:.2f}, tr={ret.transitions}），立即松手抛竿。",
@@ -4509,6 +4695,9 @@ def _settle_cancelled_release(
     monotonic_fn: Callable[[], float],
 ) -> AimResult:
     """Wait for cancel settle after LMB release and retract if an accidental cast landed in water."""
+    if plan.reason == "network_disconnect":
+        return evidence.build_result("cancelled", evidence.last_frame, cancel_reason=plan.reason, target=plan.target)
+
     from maapetit.agent.fishing_vision import (
         is_idle_hud,
         retract_cast_and_wait,
@@ -4610,6 +4799,7 @@ def aim_and_cast_reticle(
     cached_ocean: Frame | None = None
     missing_ret_streak = 0
     center_nudges_done = 0
+    lead_nudges_done = 0
 
     def _detect_reticle(img: Frame, hint: tuple[int, int] | None = None) -> CastReticle | None:
         return detect_runtime_reticle(coastal, runtime, img, hint_xy=hint)
@@ -4620,10 +4810,16 @@ def aim_and_cast_reticle(
         first_live_snap: bool,
     ) -> list[FishShadow]:
         nonlocal cached_ocean
+        target = _phase_target(phase)
+        tracked_xy = None
+        if target is not None and target.live_synced:
+            age = task_time.monotonic() - target.last_seen_at
+            if 0 <= age <= 0.30:
+                tracked_xy = (target.x + target.vx * age, target.y + target.vy * age)
         if fish_detector is not None:
             fishes = fish_detector(img)
             if exclude_xy is not None and not first_live_snap:
-                return [f for f in fishes if abs(f.cx - exclude_xy[0]) > 72.0 or abs(f.cy - exclude_xy[1]) > 50.0]
+                return [f for f in fishes if _visible_near_reticle(f.cx, f.cy, exclude_xy, tracked_xy)]
             return fishes
         if cached_ocean is None:
             cached_ocean = segment_open_ocean(img, tracker=active_tracker)
@@ -4633,6 +4829,7 @@ def aim_and_cast_reticle(
             tracker=active_tracker,
             max_y=COASTAL_FISH_MAX_Y if track_coastal_target or verify_fish_before_release else 575,
             exclude_xy=None if track_coastal_target and first_live_snap else exclude_xy,
+            tracked_xy=tracked_xy,
         )
 
     plan: _ReleasePlan
@@ -4805,6 +5002,8 @@ def aim_and_cast_reticle(
                     now_t=now_t,
                     track_coastal_target=track_coastal_target,
                     center_nudges_done=center_nudges_done,
+                    lead_nudges_done=lead_nudges_done,
+                    predictive_lead=predictive_lead,
                     runtime=runtime,
                     servo=servo,
                     evidence=evidence,
@@ -4813,6 +5012,8 @@ def aim_and_cast_reticle(
                 )
                 if direct_res.center_nudge_used:
                     center_nudges_done += 1
+                if direct_res.lead_nudge_used:
+                    lead_nudges_done += 1
                 if isinstance(direct_res, _DirectHitConfirmed):
                     loop_exit = direct_res.exit_state
                     break

@@ -29,6 +29,7 @@ import numpy.typing as npt
 from maa.custom_action import CustomAction
 
 from maapetit.agent import debug_hud
+from maapetit.agent.fishing_replay import FishingReplay, close_catch_replay, save_catch_replay, start_catch_replay
 from maapetit.agent.claim_assist import (
     CollectionAssistVision,
     HudFootprintsClaimState,
@@ -143,7 +144,7 @@ from maapetit.agent.network_recovery import (
 )
 from maapetit.agent.registration import agent_action
 from maapetit.agent.task_control import active_clock, task_time
-from maapetit.agent.tree_chopping_line import (
+from maapetit.agent.route_line import (
     GAME_DEFAULT_SUNRISE_H,
     GAME_DEFAULT_SUNSET_H,
     LineLight,
@@ -1028,6 +1029,7 @@ def _fish_confirmed_target(
             counters.stop_reason = _timed_stop_label(stop_ctrl)
             return _FishAttemptOutcome("stop")
 
+        start_catch_replay(runtime, cur_frame)
         ocean_side, cancel_dir = infer_cancel_hint(cur_target)
         aim_res: AimResult = aim_and_cast_reticle(
             runtime,
@@ -1151,6 +1153,7 @@ def _fish_confirmed_target(
                 counters.gold_catches += 1
             if loop_outcome.is_new:
                 counters.new_catches += 1
+            save_catch_replay(runtime, loop_outcome.name, loop_outcome.rarity, loop_outcome.is_radiant, _INLAND_MODE_CONFIG.mode_label)
             stats_tracker.try_detect_account(runtime)
             stats_tracker.record_catch(
                 loop_outcome.name,
@@ -1892,5 +1895,10 @@ class InlandLakeFishingAction(CustomAction):
         runtime = Runtime(context)
         adapter = runtime._foreground_input()
         params = parse_custom_param(argv.custom_action_param)
-        result = run_inland_lake_fishing(runtime, adapter, params, context=context)
-        return bool(result.succeeded)
+        if params.get("record_rare_fish_replay", False):
+            runtime.fishing_replay = FishingReplay()
+        try:
+            result = run_inland_lake_fishing(runtime, adapter, params, context=context)
+            return bool(result.succeeded)
+        finally:
+            close_catch_replay(runtime)

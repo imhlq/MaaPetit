@@ -45,9 +45,9 @@ from maapetit.agent.navigation.line_contour import (
     should_white_line_sprint,
     white_line_steer_step,
 )
-from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY
+from maapetit.agent.route_geometry import PLAYER_TILE_CENTER_XY
 
-from .test_tree_chopping import _VirtualTileWorld
+from .pond_world import _VirtualTileWorld
 
 ROOT = Path(__file__).resolve().parents[1]
 OX, OY = PLAYER_TILE_CENTER_XY

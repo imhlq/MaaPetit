@@ -22,7 +22,7 @@ from maapetit.agent.coastal_ai import _OnnxNet, _infer_net, _load_onnx_net, _net
 from maapetit.agent.daily.runtime import RESOURCE
 from maapetit.agent.img_types import Frame, MaskBool
 from maapetit.agent.ort_ctypes import OrtCtypesSession
-from maapetit.agent.tree_chopping_vision import build_player_sprite_mask
+from maapetit.agent.route_geometry import build_player_sprite_mask
 
 INLAND_SEG_MODEL_PATH = RESOURCE / "model" / "inland" / "inland_seg.onnx"
 _INLAND_SEG_INPUT_W = 320

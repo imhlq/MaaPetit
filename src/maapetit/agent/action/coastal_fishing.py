@@ -102,7 +102,10 @@ from maapetit.agent.network_recovery import (
     NetworkReconnectGuard,
     NetworkRecovered,
     NetworkStopped,
+    detect_network_disconnect_modal,
 )
+from maapetit.agent.fishing_replay import FishingReplay, close_catch_replay, save_catch_replay, start_catch_replay
+from maapetit.agent.fishing_web_broadcast import FishingWebBroadcast
 from maapetit.agent.fishing_shared import (
     CastCaught,
     CastDurationReached,
@@ -3332,6 +3335,8 @@ class CoastalFishingAction(CustomAction):
                 screenshot_dir = radiant_screenshot_dir(params.get("radiant_screenshot_dir"))
             except (ValueError, RuntimeError) as exc:
                 runtime.log(f"焕彩截图目录无效，本次不保存截图：{exc}")
+        if not patrol_only and params.get("record_rare_fish_replay", False):
+            runtime.fishing_replay = FishingReplay()
         footprints_vision = (
             CollectionAssistVision(horizontal_scale_fn=lambda: runtime.capture_horizontal_scale)
             if (not patrol_only and bool(params.get("auto_claim_footprints", False)))
@@ -3436,6 +3441,7 @@ class CoastalFishingAction(CustomAction):
                 clock=active_clock(),
             )
         )
+        web_broadcast = None
         if stats_tracker is not None:
             stats_tracker.try_detect_account(runtime)
 
@@ -3799,6 +3805,10 @@ class CoastalFishingAction(CustomAction):
             # 置于 try 内确保启动阶段任何异常或提前返回都经 finally 清理。
             if os.environ.get("PI_MAAPETIT_DEV_MODE", "0").strip() == "1":
                 budget = start_budget()
+            if stats_tracker is not None and params.get("web_broadcast", False):
+                web_broadcast = FishingWebBroadcast.start(stats_tracker, runtime.log)
+                if web_broadcast is not None and runtime.fishing_replay is None:
+                    runtime.fishing_replay = FishingReplay(send_telegram=False)
             init_frame = _prepare_patrol_start(after_pier=False)
             if init_frame is None:
                 return False
@@ -4281,6 +4291,7 @@ class CoastalFishingAction(CustomAction):
                             fish_miss_grace = 0
                             fish_confirm_streak += 1
                             if fish_confirm_streak == 1:
+                                start_catch_replay(runtime, frame)
                                 # Stop walking on the first close sighting so momentum & steering
                                 # don't carry the player past the fish before frame 2 confirms it.
                                 if always_sprint:
@@ -4401,6 +4412,14 @@ class CoastalFishingAction(CustomAction):
                                     if _timed_stop_pending():
                                         loop_outcome = CastDurationReached()
                                         break
+                                    def _abort_aim(img, _ret):
+                                        reason = stop_ctrl.timed_stop()
+                                        if reason:
+                                            return reason
+                                        if detect_network_disconnect_modal(runtime, img, require_visual_hint=True):
+                                            return "network_disconnect"
+                                        return None
+
                                     with timed("cast"):
                                         aim_res = aim_and_cast_reticle(
                                             runtime,
@@ -4412,7 +4431,7 @@ class CoastalFishingAction(CustomAction):
                                             ocean_side=ocean_side,
                                             target_quality=target_quality,
                                             tracker=adaptive_tracker,
-                                            abort_check=lambda _frame, _ret: stop_ctrl.timed_stop(),
+                                            abort_check=_abort_aim,
                                             verify_fish_before_release=cast_strategy.verify_fish_before_release,
                                             predictive_lead=cast_strategy.predictive_lead,
                                             direct_first_move=cast_strategy.direct_first_move,
@@ -4422,7 +4441,20 @@ class CoastalFishingAction(CustomAction):
                                     if aim_res.status == "cancelled" and aim_res.cancel_reason in ("duration_reached", "no_catch_reached"):
                                         loop_outcome = CastDurationReached()
                                         break
-                                    if aim_res.status == "cancelled":
+                                    if aim_res.status == "cancelled" and aim_res.cancel_reason == "network_disconnect":
+                                        net_res = network_guard.check_and_recover(
+                                            runtime, fishing_vision=fishing_vision, adapter=adapter,
+                                            dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
+                                        )
+                                        if isinstance(net_res, NetworkFatal):
+                                            loop_outcome = CastNetworkFailed(message=net_res.message)
+                                        elif isinstance(net_res, NetworkStopped):
+                                            return False
+                                        elif isinstance(net_res, NetworkRecovered):
+                                            loop_outcome = CastNetworkRecovered(frame=net_res.frame)
+                                        else:
+                                            loop_outcome = _AimCancelled()
+                                    elif aim_res.status == "cancelled":
                                         loop_outcome = _AimCancelled()
                                     elif aim_res.status == "stamina":
                                         loop_outcome = CastStamina(frame=aim_res.frame)
@@ -4631,6 +4663,7 @@ class CoastalFishingAction(CustomAction):
                                         stats_tracker.note_catch_radiant(loop_outcome.name)
                                     if loop_outcome.is_new:
                                         stats_tracker.new_catches += 1
+                                    save_catch_replay(runtime, loop_outcome.name, loop_outcome.rarity, loop_outcome.is_radiant, "海岸巡逻")
                                     stats_tracker.note_last_catch(
                                         loop_outcome.name,
                                         rarity=loop_outcome.rarity,
@@ -4648,6 +4681,8 @@ class CoastalFishingAction(CustomAction):
                                         meta={"target_quality": target_quality, "turnarounds": turnarounds},
                                     )
                                     stats_tracker.flush(force=True)
+                                    if web_broadcast is not None:
+                                        web_broadcast.update(stats_tracker)
                                     if loop_outcome.stopped or runtime.stopped:
                                         stop_reason = "手动停止"
                                         return False
@@ -6070,6 +6105,7 @@ class CoastalFishingAction(CustomAction):
             # 无论正常结束还是提前返回，都归还账本，避免残留到同一 agent 线程的下一局。
             if budget is not None:
                 stop_budget()
+            close_catch_replay(runtime)
             adapter.release()
             if not runtime.stopped and last_patrol_frame is not None:
                 _brake_live_sprint()
@@ -6096,6 +6132,11 @@ class CoastalFishingAction(CustomAction):
                         **stop_ctrl.stats_meta(),
                     },
                 )
+            if web_broadcast is not None:
+                status = "stopped" if runtime.stopped else (
+                    "interrupted" if network_error_reason or overlay_blocked or no_catch_stopped else "completed"
+                )
+                web_broadcast.finish(stats_tracker, status, runtime.fishing_replay)
             if not patrol_only:
                 from maapetit.agent.telemetry import record_task_metrics
 

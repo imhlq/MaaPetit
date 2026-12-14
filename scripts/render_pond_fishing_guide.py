@@ -623,7 +623,7 @@ def _section_examples_and_rules() -> str:
   <figure>{open_fig}<figcaption>开放折返线（含 Z 字弯与尽头掉头）</figcaption></figure>
   <figure>{zbend_fig}<figcaption>Z 字弯沿岸走位</figcaption></figure>
 </div>
-<div class="tip"><b>与「自动砍树」的重要区别：</b>自动砍树禁止铺成闭环，但<b>鱼塘自动钓鱼完全支持环塘闭环</b>！
+<div class="tip"><b>鱼塘自动钓鱼完全支持环塘闭环</b>！
 如果场地允许，绕鱼塘铺一圈是最省心的挂机布局；若只方便沿一侧岸边铺线，保持「白线终点动作」为默认的「终点掉头往返」即可自动 180° 折返巡逻。</div>
 <ul>
   <li><b>直角弯与 Z 字弯</b>：均采用 2D 连续轨迹跟踪，沿白线平滑拐弯或横移，不必刻意把岸边修成笔直一条线。</li>
@@ -640,7 +640,7 @@ def _section_usage_options_faq() -> str:
     return """
 <h2>8. 开始运行</h2>
 <ol class="steps">
-  <li>在 MaaPetit 左栏底部点「<b>添加任务</b> → 自动钓鱼、做菜与砍树」，加入并勾选「<b>鱼塘自动钓鱼</b>」。</li>
+  <li>在 MaaPetit 左栏底部点「<b>添加任务</b> → 自动钓鱼与做菜」，加入并勾选「<b>鱼塘自动钓鱼</b>」。</li>
   <li>确认背包里有<b>鱼竿</b>，快捷栏放好<b>便携食物</b>。</li>
   <li>进游戏，人站到<b>白线路上</b>（开放线站在起点，环塘闭环站在任意一段直路上），把镜头大致转到<b>白线朝屏幕上方</b>，确保前方一段白线不被树冠挡住。</li>
   <li>点「<b>开始任务</b>」（或按 <kbd>F10</kbd>）。之后不要动鼠标和键盘。</li>

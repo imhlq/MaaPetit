@@ -72,6 +72,7 @@ from maapetit.agent.network_recovery import (
     NetworkRecovered,
     NetworkStopped,
 )
+from maapetit.agent.fishing_replay import FishingReplay, close_catch_replay, save_catch_replay, start_catch_replay
 from maapetit.agent.fishing_shared import (
     CastCaught,
     CastDurationReached,
@@ -1099,6 +1100,7 @@ class BazaarBridgeFishingAction(CustomAction):
                         and not any(exp > now and math.hypot(fish.cx - sx, fish.cy - sy) <= 75.0
                                     for sx, sy, exp in skip_zones))
 
+            start_catch_replay(runtime, target_frame)
             bazaar_extra_meta = {"spot": spot_label, "side": side}
             exhausted_recoveries = 0
             recast_used = False
@@ -1274,6 +1276,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     stats_tracker.note_catch_radiant(loop_outcome.name)
                 if loop_outcome.is_new:
                     stats_tracker.new_catches += 1
+                save_catch_replay(runtime, loop_outcome.name, loop_outcome.rarity, loop_outcome.is_radiant, "星空街市绕桥")
                 stats_tracker.note_last_catch(
                     loop_outcome.name,
                     rarity=loop_outcome.rarity,
@@ -1519,6 +1522,8 @@ class BazaarBridgeFishingAction(CustomAction):
         reel_timeout = max(15.0, min(60.0, float(params.get("reel_timeout", 45.0))))
         auto_eat = bool(params.get("auto_eat", True))
         record_harvest = bool(params.get("record_harvest", True))
+        if params.get("record_rare_fish_replay", False):
+            runtime.fishing_replay = FishingReplay()
         avoid_competition = bool(params.get("avoid_competition", True))
 
         if not fishing_vision.bite_ready:
@@ -1820,6 +1825,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 crossings += 1
                 bank_idx += 1
         finally:
+            close_catch_replay(runtime)
             # 手动停止会抛出 TaskStopped 跳出 `_fish_current_spot`，当前桥角的计数来不及累加，以 `spot_stats` 为准。
             casts = max(casts, int(spot_stats["casts"]))
             catches = max(catches, int(spot_stats["catches"]))

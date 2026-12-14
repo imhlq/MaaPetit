@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -1744,6 +1745,22 @@ class TestBazaarCompetitionAvoidance(unittest.TestCase):
         self.assertEqual(moves, [(0, 240), (0, 240)])
         self.assertEqual(holds, [True, False])
 
+        moves.clear()
+        holds.clear()
+        with (
+            patch("maapetit.agent.navigation.controller.relative_camera", side_effect=lambda *_args: moves.append("move")),
+            patch.object(fv_mod, "set_left_hold", side_effect=lambda _a, h, **_kw: holds.append(h)),
+            patch.object(fv_mod, "retract_cast_and_wait") as retract,
+        ):
+            res = cv_mod.aim_and_cast_reticle(
+                rt, adapter, coastal, fvision, mode="strict", initial_target=target,
+                abort_check=lambda _frame, _ret: "network_disconnect",
+            )
+        self.assertEqual((res.status, res.cancel_reason), ("cancelled", "network_disconnect"))
+        self.assertEqual(moves, [])
+        self.assertEqual(holds, [True, False])
+        retract.assert_not_called()
+
     def test_bazaar_spot_abandons_before_and_during_aim_on_other_player_cast(self) -> None:
         from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
         from maapetit.agent.bazaar_fishing_vision import BazaarOtherCastHit
@@ -2206,9 +2223,8 @@ class TestCoastalEndRecoveryAndNavigation(unittest.TestCase):
         self.assertEqual(cf_mod._cancel_fish_cooldown_s("out_of_range"), 2.4)
         self.assertEqual(cf_mod._cancel_fish_cooldown_s("timeout"), 2.4)
 
-        # In strict coastal mode, even if a fast swimming fish built up velocity (>= 32 px/s)
-        # across earlier frames, the first solid ring ("hit") must release immediately with NO
-        # extra lead_nudge camera move.
+        # The detections jump 40 px per 65 ms, too fast to establish a swimming direction.
+        # Release on the confirmed solid ring without a lead adjustment.
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         oc = np.full((720, 1280), 255, dtype=np.uint8)
         moves: list[tuple[int, int]] = []
@@ -2267,6 +2283,88 @@ class TestCoastalEndRecoveryAndNavigation(unittest.TestCase):
             self.assertEqual(len(moves), 3)
             third_tracking_moves[predictive_lead] = moves[2][0]
         self.assertGreater(third_tracking_moves[True], third_tracking_moves[False])
+
+    def test_single_fish_nose_on_fifth_coastal_cast(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires OpenCV")
+        fixtures = Path(__file__).parent / "fixtures" / "fishing"
+        def frame(name):
+            return cv_mod.cv2.imdecode(np.fromfile(fixtures / name, dtype=np.uint8), cv_mod.cv2.IMREAD_COLOR)
+
+        fish = frame("coastal-cast5-before-release.png")
+        nose = cv_mod._single_fish_nose(fish, 85, 85)
+        # Frame 902: the rounded nose is near (64, 73); the forked tail is down and right.
+        self.assertIsNotNone(nose)
+        self.assertLess(np.linalg.norm(np.asarray(nose) - (64, 73)), 9)
+        mirrored = cv_mod._single_fish_nose(fish[:, ::-1], 85, 85)
+        np.testing.assert_allclose(mirrored, (170 - nose[0], nose[1]), atol=1)
+        self.assertIsNone(cv_mod._single_fish_nose(frame("coastal-school-before-release.png"), 85, 85))
+
+    def test_solid_lock_uses_the_visible_single_fish_nose_on_four_recorded_tail_casts(self) -> None:
+        if not hasattr(cv_mod.cv2, "cvtColor"):
+            self.skipTest("requires OpenCV")
+        fixtures = Path(__file__).parent / "fixtures" / "fishing"
+        # Crops are centered on the first solid lock, before any mouse correction.
+        for cast, expected in ((2, (61, 92)), (4, (42, 79)), (10, (40, 87)), (15, (54, 99))):
+            with self.subTest(cast=cast):
+                raw = np.fromfile(fixtures / f"coastal-cast{cast}-solid.png", dtype=np.uint8)
+                frame = cv_mod.cv2.imdecode(raw, cv_mod.cv2.IMREAD_COLOR)
+                nose = cv_mod._single_fish_nose(frame, 85, 85, solid_ring=True)
+                self.assertIsNotNone(nose)
+                np.testing.assert_allclose(nose, expected, atol=5)
+        raw = np.fromfile(fixtures / "coastal-school-before-release.png", dtype=np.uint8)
+        school = cv_mod.cv2.imdecode(raw, cv_mod.cv2.IMREAD_COLOR)
+        self.assertIsNone(cv_mod._single_fish_nose(school, 85, 85, solid_ring=True))
+
+    def test_cast_leads_a_tracked_fish_and_recovers_if_the_solid_ring_is_lost(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        for direction, lose_lock in ((1, False), (-1, False), (1, True)):
+            with self.subTest(direction=direction, lose_lock=lose_lock):
+                clock = 10.0
+
+                def sleep(seconds):
+                    nonlocal clock
+                    clock += seconds
+
+                def x(offset):
+                    return 640 + direction * offset
+
+                def ring(state, offset):
+                    return CastReticle(state, x(offset), 340, 0.95, 0.96, 0, 190)
+
+                reticles = [ring("miss", -80), ring("miss", -50), ring("miss", -10), ring("hit", 5)]
+                reticles.append(ring("miss" if lose_lock else "hit", 30))
+                if lose_lock:
+                    reticles.append(ring("hit", 5))
+
+                runtime = SimpleNamespace(
+                    stopped=False, controller=object(), capture=lambda: frame, sleep=sleep,
+                    capture_vertical_scale=1.0,
+                    log=lambda *a, **kw: None, find_text=lambda *a, **kw: None,
+                )
+                adapter = SimpleNamespace(check=lambda: None, release=lambda: None)
+                # The fish enters the old reticle exclusion zone on the second and third frames.
+                fish_detector = iter([[_fish(x(offset), 340, dist=180)] for offset in (0, 6, 12)])
+                with (
+                    patch.object(cv_mod, "detect_runtime_reticle", side_effect=reticles),
+                    patch("maapetit.agent.navigation.controller.relative_camera") as move,
+                    patch("maapetit.agent.task_control.task_time.monotonic", side_effect=lambda: clock),
+                    patch.object(fv_mod, "set_left_hold", return_value=True),
+                ):
+                    result = cv_mod.aim_and_cast_reticle(
+                        runtime, adapter, None, SimpleNamespace(tool_tab_ready=False),
+                        mode="strict", fish_detector=lambda _frame: next(fish_detector),
+                    )
+
+                self.assertEqual(result.status, "hit_cast")
+                self.assertEqual(result.drop_xy, (x(5 if lose_lock else 30), 340))
+                moves = [call.args[1:] for call in move.call_args_list]
+                self.assertEqual(len(moves), 5 if lose_lock else 4)
+                self.assertGreater(direction * moves[2][0], 0)
+                self.assertGreater(direction * moves[3][0], 0)
+                if lose_lock:
+                    self.assertEqual(moves[4], (-moves[3][0], -moves[3][1]))
 
     def test_tropical_teal_morning_ocean_fish_detected_and_grass_rejected(self) -> None:
         if not hasattr(cv_mod.cv2, "cvtColor"):

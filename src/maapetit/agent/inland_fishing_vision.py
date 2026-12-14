@@ -28,8 +28,8 @@ from maapetit.agent.coastal_vision import (
 )
 from maapetit.agent.img_types import Frame
 from maapetit.agent.inland_ai import get_inland_segmenter
-from maapetit.agent.tree_chopping_line import detect_route_line
-from maapetit.agent.tree_chopping_vision import PLAYER_TILE_CENTER_XY, build_player_sprite_mask
+from maapetit.agent.route_line import detect_route_line
+from maapetit.agent.route_geometry import PLAYER_TILE_CENTER_XY, build_player_sprite_mask
 
 INLAND_FISH_MIN_Y: float = 115.0
 INLAND_FISH_MAX_DIST_PX: float = 560.0

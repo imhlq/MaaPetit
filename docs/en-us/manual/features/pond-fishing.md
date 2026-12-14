@@ -69,7 +69,7 @@ To adapt this layout for smooth automated runs, make one quick adjustment:
 ![Z-bend following a stepped shoreline](../../../images/pond-fishing/turn-z-en.png)
 
 > [!TIP]
-> Unlike **Auto Tree Chopping** (which forbids closed loops), **Pond Auto-Fishing fully supports closed loops around a pond**. Loop the track around your pond whenever space allows; if you prefer an open bank line, keep **Route Dead-End Behavior** at the default "Turn 180° and patrol back and forth".
+> **Pond Auto-Fishing fully supports closed loops around a pond**. Loop the track around your pond whenever space allows; if you prefer an open bank line, keep **Route Dead-End Behavior** at the default "Turn 180° and patrol back and forth".
 
 - **Right-angle turns & Z-bends**: handled smoothly by 2D continuous path tracking—no need to straighten irregular pond shorelines.
 - **No forks**: whether closed loop or open line, never branch into T-junctions or crossroads.
@@ -129,7 +129,7 @@ When fishing from only one bank, fish more than ~5 tiles out may exceed cast ran
 
 ## Starting the Task
 
-1. Click `+` on the top bar and select the **Pond Auto-Fishing** preset. To use an existing tab instead, choose **Add Task → Fishing, Cooking & Chopping**, then add and check **Pond Auto-Fishing**.
+1. Click `+` on the top bar and select the **Pond Auto-Fishing** preset. To use an existing tab instead, choose **Add Task → Fishing & Cooking**, then add and check **Pond Auto-Fishing**.
 2. Make sure you have a fishing rod in your inventory and portable food in the quick bar.
 3. In game, stand on the white line (at the start of an open line, or any straight stretch of a closed loop), turn the camera so the line runs roughly up the screen, and keep the stretch ahead clear of tree crowns.
 4. Click **Start Tasks** (or press `F10`). Do not touch the mouse or keyboard afterwards.
