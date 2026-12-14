@@ -1738,11 +1738,11 @@ export default {
       'Open Crop & Compost Workbench: 68 Radiant King mutations, N-P-K compost calculator, Crop Market profit & 153-fruit tracker',
     cookingWorkbench: 'Cooking Recipe Workbench',
     cookingWorkbenchShort: 'Cooking',
-    cookingWorkbenchMeta: 'Recipes · Pantry · Index',
+    cookingWorkbenchMeta: 'Recipes · Suggestions · Index',
     cookingTileTitle: 'Cooking',
     cookingTileSub: 'Recipes · Index',
     cookingWorkbenchTooltip:
-      'Open Cooking Recipe Workbench: all 165 dish stamina & buff lookups, pantry matcher & collection tracker',
+      'Open Cooking Recipe Workbench: all 165 dish stamina & buff lookups, recipe recommendations & collection tracker',
   },
 
   // Resident Assist
@@ -2461,10 +2461,10 @@ export default {
     customizedBadge: "Customized",
     ingredientCost: "Ingredient cost: {{price}} Dough",
     title: 'Cooking Recipe Workbench',
-    subtitle: 'All {{count}} dishes stamina & buff lookup · Pantry matcher · Collection tracker',
+    subtitle: 'All {{count}} dishes stamina & buff lookup · Recipe recommendations · Collection tracker',
     closeAria: 'Close Cooking Recipe Workbench',
     tabCatalog: 'Recipes & Buffs',
-    tabPantry: 'Pantry Matcher',
+    tabPantry: 'Recipe recommendations',
     tabCollection: 'Collection',
     pureStamina: 'Stamina Only',
     buffGuaranteed: '100%',

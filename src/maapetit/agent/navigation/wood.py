@@ -2,7 +2,8 @@
 import math
 import time
 
-from .field import align, equip, facing, stands
+from . import field
+from .field import align, equip, facing, pickup_detector, scanning, stands
 from .mission import Result
 
 
@@ -29,10 +30,29 @@ def resolve(scene, spec):
     return stops
 
 
-def state_at(nav, stop):
-    hits = [t["state"] for t in nav.trees if t["id"] == stop["id"]
+def match_state(trees, stop):
+    hits = [t["state"] for t in trees if t["id"] == stop["id"]
             and math.dist(t["xyz"], stop["xyz"]) < .08]
     return hits[0] if len(hits) == 1 else None
+
+
+def state_at(nav, stop):
+    return match_state(nav.trees, stop)
+
+
+def tree_lookup(trees):
+    """Index one full roster only. Local action checks always use live samples."""
+    bins = {}
+    for tree in trees:
+        x,_,z = tree["xyz"]
+        bins.setdefault((math.floor(x),math.floor(z)),[]).append(tree)
+
+    def lookup(obj):
+        x,_,z = obj["xyz"]
+        return match_state((t for i in range(math.floor(x-.08),math.floor(x+.08)+1)
+                            for j in range(math.floor(z-.08),math.floor(z+.08)+1)
+                            for t in bins.get((i,j),())),obj)
+    return lookup
 
 
 def hit_confirmed(before, after):
@@ -47,67 +67,13 @@ def hit_confirmed(before, after):
             and drops[:-1] == previous and drops[-1] > 0)
 
 
-def energy(nav, *, inspect_only=False, require_restore=False):
-    """Use the configured shortcut only on an explicit opt-in and stable empty HUD."""
-    from ..food_vision import FoodVision
-    runtime = nav.runtime
-    if not hasattr(nav, "food_vision"):
-        nav.food_vision = FoodVision()
-    check = nav.controls()[1]
-    adapter = runtime._foreground_input()
-    empty = []
-    for i in range(8):
-        if i:
-            adapter.wait(.09)
-        check()
-        frame = runtime.capture()
-        if frame is None:
-            return "unavailable"
-        state = nav.food_vision.inspect_resident(frame, hud_clear=True, now=time.monotonic())
-        if state.low_stamina_toast and (inspect_only or not getattr(nav, "allow_food", False)):
-            return "no_stamina"
-        require_restore |= bool(state.low_stamina_toast)
-        if state.hud_visible and state.hunger_zero:
-            empty.append(i)
-            if inspect_only or not getattr(nav, "allow_food", False) or not state.food_configured:
-                return "no_stamina"
-        if i >= 2:
-            if not empty and not require_restore:
-                return "ready"
-            if len(empty) >= 2 and empty[-1] == i and empty[-2] >= i-2:
-                break
-    else:
-        return "no_stamina"
-    check()
-    nav.report(food="shortcut")
-    if not runtime.press_key("food", post_delay=0.):
-        return "input_failed"
-    recovered = 0
-    for _ in range(30):
-        adapter.wait(.2)
-        check()
-        frame = runtime.capture()
-        if frame is None:
-            recovered = 0
-            continue
-        state = nav.food_vision.inspect_resident(frame, hud_clear=True, now=time.monotonic())
-        recovered = recovered+1 if state.hud_visible and not state.hunger_zero and not state.low_stamina_toast else 0
-        if recovered >= 4:
-            adapter.wait(.45)
-            nav.report(food="restored")
-            return "ready"
-    return "food_unconfirmed"
-
-
 def chop(nav, stop):
-    from ..daily.exploration import PickupDetector
     check = nav.controls()[1]
     adapter = nav.runtime._foreground_input()
-    detector = PickupDetector()
+    detector = pickup_detector(nav)
     if not detector.ready:
         return Result(False, "missing_pickup_template")
-    nav.working = True
-    try:
+    with scanning(nav, "trees"):
         nav.sample()
         before = state_at(nav, stop)
         nav.report(tree=before)
@@ -116,7 +82,7 @@ def chop(nav, stop):
         if (not before or any(before["fruitFlags"]) or
                 (before != stop.get("resume") and (before["counter52"] != 3 or before["listCount"]))):
             return Result(False, "tree_unconfirmed")
-        stamina = energy(nav)
+        stamina = field.energy(nav)
         if stamina not in ("ready", "unavailable"):
             return Result(False, stamina)
         tool = equip(nav, "axe")
@@ -141,8 +107,8 @@ def chop(nav, stop):
         recovered_miss = False
         while before["listCount"] < 3:
             i = before["listCount"]
-            if i > 0:
-                stamina = energy(nav)
+            if next_swing:
+                stamina = field.energy(nav)
                 if stamina not in ("ready", "unavailable"):
                     return Result(False, stamina)
             remaining = next_swing - time.monotonic()
@@ -164,12 +130,12 @@ def chop(nav, stop):
                 after = state_at(nav, stop)
                 if hit_confirmed(before, after):
                     break
-            nav.report(swing=i+1, tree=after, prompt=prompt())
+            nav.report(swing=i+1, tree=after)
             if after is None or not hit_confirmed(before, after):
-                if after == before and energy(nav, inspect_only=True) == "no_stamina":
+                if after == before and field.energy(nav, inspect_only=True) == "no_stamina":
                     if recovered_miss or not getattr(nav, "allow_food", False):
                         return Result(False, "no_stamina")
-                    stamina = energy(nav, require_restore=True)
+                    stamina = field.energy(nav, require_restore=True)
                     if stamina != "ready":
                         return Result(False, "no_stamina" if stamina == "unavailable" else stamina)
                     # A late hit must never trigger another input.
@@ -223,5 +189,3 @@ def chop(nav, stop):
                     return Result(True, "pickup_prompt_cleared")
                 break
         return Result(False, "pickup_unconfirmed")
-    finally:
-        nav.working = False

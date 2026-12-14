@@ -97,10 +97,10 @@
             {
               "slug": "manual/features/tree-chopping",
               "file": "manual/features/tree-chopping.md",
-              "title": { "zh-cn": "自动砍树", "en-us": "Auto Tree Chopping" },
+              "title": { "zh-cn": "全岛任务砍树", "en-us": "Island tree chopping" },
               "description": {
-                "zh-cn": "沿白线路线自动砍树：路线铺法、灌木让掉落物落在路边、参数选项与排障。",
-                "en-us": "Line-route tree chopping: route layout, shrubs that keep logs on the road side, options, and troubleshooting."
+                "zh-cn": "在内存版全岛任务中选择树木，核验站位、挥斧命中与拾取。",
+                "en-us": "Select reachable trees in the island planner and verify axe hits and pickup prompts."
               }
             },
             {

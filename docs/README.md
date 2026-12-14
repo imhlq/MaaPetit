@@ -33,7 +33,7 @@ docs/
 │   │   │   ├── daily.md                   # 日常领奖与自动寻路
 │   │   │   ├── fishing.md                 # 自动钓鱼（海岸巡逻 / 星空街市 / 鱼塘）
 │   │   │   ├── cooking.md                 # 自动做菜
-│   │   │   ├── tree-chopping.md           # 自动砍树（白线路线）
+│   │   │   ├── tree-chopping.md           # 内存版全岛任务砍树
 │   │   │   ├── resident-assist.md         # 常驻辅助（11 项）
 │   │   │   └── workbenches.md             # 内置规划工作台（农作物 / 花朵 / 料理）
 │   │   ├── settings.md                    # 设置、主题与更新

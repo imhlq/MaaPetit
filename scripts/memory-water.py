@@ -10,7 +10,7 @@ import time
 import cv2
 
 mission = globals().get('mission') or runpy.run_path(str(Path(__file__).with_name('memory-mission.py')))
-from maapetit.agent.navigation import water
+from maapetit.agent.navigation import field as field_actions, water
 from maapetit.agent.diagnostics import diagnostic_image
 from maapetit.agent.navigation.memory_heading import MouseHeading
 
@@ -27,7 +27,7 @@ def log(**kw):
 
 
 def refuel(nav, ref):
-    status = mission["wood"].energy(nav)
+    status = field_actions.energy(nav)
     if status == "food_unconfirmed":
         guard(nav,ref)
         log(food="awaiting_next_pour")
@@ -41,8 +41,7 @@ def refuel(nav, ref):
 
 
 def read(nav, full=False, kind=None):
-    nav.working = 'garden' if full else 'water'
-    try:
+    with field_actions.scanning(nav,'garden' if full else 'water'):
         p = nav.sample()
         if nav.flowers is None:
             raise ValueError("植物反馈不可用")
@@ -59,24 +58,22 @@ def read(nav, full=False, kind=None):
         if full:
             nav.water_members = seedlings if kind == "farm" else set(flowers)
         return p,flowers | crops
-    finally:
-        nav.working = False
 
 
 def guard(nav, ref, path=None):
     nav.controls()[1]()
     f = nav.runtime.capture()
-    if f is None or (not isinstance(ref, WaterTools) and f.shape != ref.shape):
+    if f is None or (not hasattr(ref,"active") and f.shape != ref.shape):
         raise ValueError("游戏画面尺寸变化")
     if path:
         cv2.imwrite(str(path), diagnostic_image(f, full_frame=True)[0])
     if not watering_mode(f,ref):
-        raise ValueError("未确认只浇水模式")
+        raise ValueError("未确认精准种植工具模式")
     return f
 
 
 def watering_mode(f,ref):
-    if isinstance(ref,WaterTools):
+    if hasattr(ref,"active"):
         return ref.active(f)
     return f is not None and f.shape == ref.shape and all(
         cv2.absdiff(f[y,x],ref[y,x]).mean() <= 22 for y,x in (
@@ -172,7 +169,7 @@ def transfer(nav, goal, ref, normal):
     if not normal_tool():
         guard(nav,ref)
         nav.runtime.press_key("menu",post_delay=.85)
-    check_tool()
+        check_tool()
     if isinstance(normal,WaterTools):
         normal.visiting |= normal.match(nav.runtime.capture(),"home",774,12,0)
     try:
@@ -298,33 +295,38 @@ class WaterTools:
                         for key,x,y in (("toggle",580,681),("plant",1065,650))))
 
     def equip(self, nav):
-        from maapetit.agent.navigation.controller import relative_camera
-        drive,check,release,_ = nav.controls()
+        check = nav.controls()[1]
         rt = nav.runtime
-        ad = rt._foreground_input()
-        ad.wait(.35)
         check()
         f = rt.capture()
         if self.active(f):
             return
         if not self.normal(f):
-            try:
-                drive(["tool_ring"],None)
-                ad.wait(.9)
-                check()
-                if not self.match(rt.capture(),"wheel",558,491,.5):
-                    raise ValueError("未识别水壶，请手动切至精准种植的「只浇水」再开始")
-                relative_camera(rt.controller,-59,158,humanize=False)
-                ad.wait(.35)
-            finally:
-                release()
-            ad.wait(.95)
+            rt._foreground_input().wait(.35)
             check()
             f = rt.capture()
-        if self.normal(f):
-            self.visiting |= self.match(f,"home",774,12,0)
-            rt.press_key("precision_planting",post_delay=.85)
+            if self.active(f):
+                return
+            if not self.normal(f):
+                f = field_actions.select_tool(nav,lambda frame:self.match(frame,"wheel",558,491,.5),
+                                              self.normal,(-59,158),.35)
+                if f is None:
+                    raise ValueError("未识别水壶，请手动切至精准种植的「只浇水」再开始")
+        self.visiting |= self.match(f,"home",774,12,0)
+        check()
+        rt.press_key("precision_planting",post_delay=.85)
         guard(nav,self)
+
+
+def leave_precision(nav):
+    tools = WaterTools()
+    check = nav.controls()[1]
+    if tools.active(nav.runtime.capture()):
+        check()
+        nav.runtime.press_key("menu",post_delay=.85)
+        check()
+        if not tools.normal(nav.runtime.capture()):
+            raise ValueError("退出精准浇水模式失败")
 
 
 class DesktopWater:

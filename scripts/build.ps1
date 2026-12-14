@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Check', 'Runtime', 'Build', 'Package')]
+    [ValidateSet('Check', 'Runtime', 'Build', 'Local', 'Package')]
     [string]$Action = 'Package',
     [string]$ClientCache = '',
     [string]$SaveClientCache = '',
@@ -17,6 +17,37 @@ function Invoke-BuildStep {
     if ($LASTEXITCODE -ne 0) {
         throw "Build step failed with exit code ${LASTEXITCODE}: $Program"
     }
+}
+
+function Update-LocalClient {
+    $builtClientPath = Join-Path $projectRoot 'client/src-tauri/target/release/mxu.exe'
+    $localClientPath = Join-Path $projectRoot 'MaaPetit.exe'
+    $expectedVersion = (Get-Content -LiteralPath 'client/package.json' -Raw | ConvertFrom-Json).version
+    if ((Get-Item -LiteralPath $builtClientPath).VersionInfo.ProductVersion -ne $expectedVersion) {
+        throw 'Built client version does not match client/package.json; local client was not replaced.'
+    }
+    $runningClient = Get-CimInstance Win32_Process -Filter "Name = 'MaaPetit.exe'" |
+        Where-Object { $_.ExecutablePath -eq $localClientPath -or -not $_.ExecutablePath }
+    if ($runningClient) {
+        throw "Client compiled, but MaaPetit.exe is running. Close it and rerun -Action Local. Built client: $builtClientPath"
+    }
+    $builtHash = (Get-FileHash -LiteralPath $builtClientPath -Algorithm SHA256).Hash
+    if (Test-Path -LiteralPath $localClientPath) {
+        if ((Get-FileHash -LiteralPath $localClientPath -Algorithm SHA256).Hash -eq $builtHash) {
+            Write-Host "Local client is already current: $localClientPath ($expectedVersion)"
+            return
+        }
+        $backupName = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+        $backupDir = Join-Path $projectRoot ('.build/client-backups/' + $backupName)
+        New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+        Copy-Item -LiteralPath $localClientPath -Destination (Join-Path $backupDir 'MaaPetit.exe')
+        Write-Host "Previous client backed up: $backupDir"
+    }
+    Copy-Item -LiteralPath $builtClientPath -Destination $localClientPath -Force
+    if ((Get-FileHash -LiteralPath $localClientPath -Algorithm SHA256).Hash -ne $builtHash) {
+        throw 'Local client SHA-256 does not match the build output.'
+    }
+    Write-Host "Local client updated and verified: $localClientPath ($expectedVersion)"
 }
 
 Push-Location -LiteralPath $projectRoot
@@ -80,6 +111,13 @@ except (OSError, ValueError) as err:
         Invoke-BuildStep 'pnpm' @('build:app')
     } finally {
         Pop-Location
+    }
+    if ($Action -eq 'Local') {
+        Update-LocalClient
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $projectRoot '启动 MaaPetit.lnk'))
+        $link.TargetPath = Join-Path $projectRoot 'MaaPetit.exe'
+        $link.WorkingDirectory = $projectRoot
+        $link.Save()
     }
     if ($Action -eq 'Package') {
         $packageArgs = @('run', '--no-project', 'python', 'scripts/release.py', 'package', '--installer', $InstallerMode.ToLowerInvariant())

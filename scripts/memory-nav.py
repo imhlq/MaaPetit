@@ -13,6 +13,9 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT.parent)]
 os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
+# Navigation handles small frames and vectors. Avoid reserving one BLAS
+# workspace per logical CPU before the first NumPy import.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from tools.live_radar import iter_live, LOCAL  # ty: ignore[import-not-found]
 from tools.island_radar import records, building_boundaries, boundary_layers  # ty: ignore[import-not-found]
@@ -22,6 +25,29 @@ from maapetit.agent.navigation.memory_flight import Flight
 from maapetit.agent.navigation.memory_motion import Travel
 from tools.island_paths import IslandPaths, BLOCKING_GROUPS  # ty: ignore[import-not-found]
 from maapetit.agent.navigation.memory_walk import follow, horizontal
+
+
+def surface(scan):
+    """Compare walkable terrain only if a lost reader has to reconnect."""
+    tiles = scan.get("radar",{}).get("navigation",{}).get("tiles",[])
+    return (sorted(scan.get("scene",{}).get("maps",[])),
+            {(t["x"],t["z"]):hash(repr((t["vertices"],t["faces"]))) for t in tiles
+             if t["layer"] == 0 and t["faces"]})
+
+
+def verify_surface(nav, scan):
+    identity = scan["island"]
+    if identity.get("landmarkId") == nav.island.get("landmarkId"):
+        if identity.get("layoutId") and identity["layoutId"] == nav.island.get("layoutId"):
+            return
+        if identity.get("landmarkId"):
+            maps,tiles = surface(scan)
+            original,base = nav.surface
+            if (maps == original and tiles.keys() == base.keys() and len(base) >= 100
+                    and sum(tiles[k]!=v for k,v in base.items()) <= max(1,len(base)//500)
+                    and math.dist(nav.sample(),scan["scene"]["avatarXYZ"]) <= .8):
+                return
+    raise ValueError("岛屿发生变化，请刷新地图")
 
 
 def xz(p):
@@ -71,10 +97,18 @@ def connect(hwnd, alive, *, camera=False, bind=None):
             raise ValueError("未进入游戏前台，已取消")
         time.sleep(.04)
 
-    def cancelled():
-        return not alive() or not adapter.foreground() or bool(user.GetAsyncKeyState(0x77))
+    # Fishing also polls Runtime.stopped during the bite and reel loops.
+    # Latch a short F8 press so both pollers see it until this connection closes.
+    class NavigationTasker(SimpleNamespace):
+        halted = False
 
-    adapter.stopped = cancelled
+        @property
+        def stopping(self):
+            self.halted = self.halted or not alive() or not adapter.foreground() or bool(user.GetAsyncKeyState(0x77))
+            return self.halted
+
+    context.tasker = NavigationTasker(controller=controller)
+    adapter.stopped = lambda: context.tasker.stopping
 
     held = set()
 
@@ -139,7 +173,12 @@ class Navigator:
         self.alive = alive
         self.mouse_gain = None
         self.working = False
-        self.feed = iter_live(tracking=True, working=lambda: self.working)
+        self.bugs = self.stars = self.fish = False
+        self.latest = {}
+        self.last_pos = None
+        self.target_time = -math.inf
+        self.last_mode = ""
+        self.feed = iter_live(tracking=True, working=lambda: self.working or "motion", targets=self.target_mode)
         self.ticket = None
 
     def load(self, *, render=True):
@@ -147,7 +186,10 @@ class Navigator:
         started = time.perf_counter()
         scan = next(self.feed)
         self.scan_seconds = time.perf_counter() - started
+        self.island = scan.get("island", {})
+        self.surface = surface(scan)
         self.origin = scan["scene"]["avatarXYZ"]
+        self.last_pos = self.origin
         radar = scan["radar"]
         self.radar_objects = radar["objects"]
         nav = radar["navigation"]
@@ -177,11 +219,25 @@ class Navigator:
         return dict(center=xz(self.origin), land="".join(map(polygon, faces)),
                     river=river, objects=objects, bounds=bounds)
 
+    def target_mode(self):
+        mode = ("+bugs" if self.bugs else "") + ("+fish" if self.fish else "") + ("+stars" if self.stars else "")
+        if mode == self.last_mode and time.monotonic()-self.target_time < .16:
+            return ""
+        self.last_mode = mode
+        return mode
+
     def sample(self):
         tick = next(self.feed, {})
+        if tick.get("wildlife") is not None:
+            self.latest = tick
+            self.target_time = time.monotonic()
+        elif not self.stars and not self.bugs and not self.fish:
+            self.latest = {}
+            self.target_time = -math.inf
         self.flowers = tick.get("flowers")
         self.crops = tick.get('crops')
-        self.trees = tick.get("trees", [])
+        self.sites = tick.get("sites")
+        self.trees = tick.get("trees") or []
         self.beach = tick.get("beach")
         self.yaw = tick.get("yaw")
         self.camera_yaw = tick.get("cameraYaw")
@@ -189,14 +245,15 @@ class Navigator:
         if not p or len(p) != 3 or not all(map(math.isfinite, p)):
             reason = tick.get("reason", "no-position")
             raise ValueError(f"定位中断（{reason}），请刷新地图")
+        self.last_pos = p
         if self.travel is not None:
             self.travel.observe(tick["actors"], time.monotonic())
         return p
 
-    def route(self, point):
+    def route(self, point, *, origin=None):
         self.ticket = None
         self.travel = None
-        pos = self.sample()
+        pos = self.sample() if origin is None else origin
         if not all(map(math.isfinite, point)):
             raise ValueError("无效坐标")
         target = [point[0], self.top, point[1]]
@@ -237,6 +294,7 @@ class Navigator:
         travel = Travel(toggle, replan, self.hazards,
                         grounded=lambda p: bool(self.graph._nearest(p, .18)))
         travel.crossings = self.crossings
+        travel.yield_ground = getattr(self,"yield_ground",None)
         travel.visible = lambda a,b,zones: walkable_segment(self.graph,a,b,zones)
         if self.mouse_gain is not None:
             travel.mouse = MouseHeading(self.turn, lambda: self.yaw, self.mouse_gain, lambda: self.camera_yaw)
@@ -264,15 +322,38 @@ def main():
     parser.add_argument("--mouse-gain", type=float, help="实测水平转镜角度/输入单位")
     import runpy
     mission = runpy.run_path(str(Path(__file__).with_name("memory-mission.py")))
-    nav = mission["FieldNavigator"]()
+    net = runpy.run_path(str(Path(__file__).with_name("memory-insect.py")), init_globals={"mission":mission})
+    nav = net["NetNavigator"]()
     nav.alive = alive
     nav.mouse_gain = parser.parse_args().mouse_gain or .0536
-    flow = mission["DesktopFlow"](nav)
+    flow = mission["DesktopFlow"](nav,net["DesktopNet"])
+    monitor = None
+    def disarm():
+        nonlocal monitor
+        if monitor is not None:
+            monitor.close()
+            monitor = None
     try:
         for line in sys.stdin:
             try:
                 req = json.loads(line)
-                if req["action"] in ("survey", "begin", "step", "stop"):
+                action = req["action"]
+                if action == "star_off":
+                    disarm()
+                    result = {}
+                elif action == "star_on":
+                    disarm()
+                    ctypes.windll.user32.GetAsyncKeyState(0x77)
+                    monitor = net["StarWatch"](nav)
+                    assert monitor is not None
+                    result = monitor.status()
+                elif action in ("star_poll","star_catch"):
+                    if monitor is None:
+                        raise ValueError("飞流星监测已关闭")
+                    if ctypes.windll.user32.GetAsyncKeyState(0x77):
+                        raise ValueError("F8 已停止飞流星监测")
+                    result = monitor.status() if action == "star_poll" else monitor.catch(flow,req.get("ticket"))
+                elif req["action"] in ("survey", "begin", "step", "stop"):
                     ticket = req.get("ticket")
                     result = flow.request(req["action"], ticket)
                 elif req["action"] == "map":
@@ -285,15 +366,19 @@ def main():
                 else:
                     raise ValueError("无效的寻路操作")
             except ValueError as exc:
+                disarm()
                 flow.reset()
                 result = dict(error=str(exc))
             except Exception:
+                disarm()
                 flow.reset()
                 import traceback
                 traceback.print_exc()
                 result = dict(error="导航中止，请确认游戏处于室外前台，刷新地图后重试")
             print(json.dumps(result, allow_nan=False), file=out, flush=True)
     finally:
+        disarm()
+        flow.reset()
         nav.feed.close()
 
 

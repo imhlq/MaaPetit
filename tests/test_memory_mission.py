@@ -230,10 +230,29 @@ def test_distant_targets_share_search(mission):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("kinds,mode",[
+    ({"mine","dig","snow"},"resources:sites"),
+    ({"pickup"},"resources:beach"),
+    ({"chop","mine"},"resources:trees,sites"),
+    ({"pickup","dig","chop"},"resources"),
+    ({"face"},"motion"),
+])
+def test_scoped_refresh(mission,kinds,mode):
+    seen = []
+    nav = SimpleNamespace(radar_objects=[],trees=[],beach=[],sites=[],
+                          sample=lambda:seen.append(nav.working) or (0,0,0),working="water")
+    mission["FieldNavigator"].refresh(nav,kinds)
+    assert seen == [mode] and nav.working == "water"
+    nav.sites = None
+    with pytest.raises(ValueError,match="地面资源扫描中断"):
+        mission["FieldNavigator"].refresh(nav,{"mine"})
+    assert nav.working == "water"
+
+
 def test_refresh_replaces_collected_objects_and_invalidates_tree(mission):
     tree = dict(id=50135, names=["50135_Env_1Tree_x"], xyz=(0, 0, 1), state={"counter52": 3})
     shell = dict(id=42014, names=["42014_Cre_x"], xyz=(1, 0, 0))
-    nav = SimpleNamespace(radar_objects=[tree, shell], trees=[], beach=[],
+    nav = SimpleNamespace(radar_objects=[tree, shell], trees=[], beach=[], sites=[],
                           sample=lambda: (2, 0, 0), working=False, ticket=1)
     mission["FieldNavigator"].refresh(nav)
     assert nav.radar_objects == [dict(tree, state=None)]
@@ -252,7 +271,7 @@ def test_resident_reuses_graph_and_shares_limit(mission):
             assert not render
             calls.append("load")
 
-        def refresh(self):
+        def refresh(self,kinds=None):
             calls.append("refresh")
 
     plans = [[dict(kind="face", stand=[x, 0, 0], look_at=[0, 0, 1])] for x in (1, 2, 3)]
@@ -270,7 +289,7 @@ def test_desktop_all_island_mixed_and_stop(mission, monkeypatch):
         origin = (0, 0, 0)
         trees = [1]
 
-        def refresh(self):
+        def refresh(self,kinds=None):
             self.origin = self.sample()
 
     nav = Island()
@@ -298,8 +317,15 @@ def test_desktop_all_island_mixed_and_stop(mission, monkeypatch):
     with pytest.raises(ValueError):
         flow.request("step", one["ticket"])
     with pytest.raises(ValueError):
-        flow.request("begin", "fish")
+        flow.request("begin", "fish,pickup")
     s = flow.request("begin", "pickup,chop")
+    def interrupt(*_):
+        raise mission["PriorityTarget"]
+    with monkeypatch.context() as patch:
+        patch.setattr(nav,"approach",interrupt)
+        s = flow.request("step",s["ticket"])
+        assert s["ticket"] and s["done"] == s["skipped"] == flow.steps == 0
+        assert len(s["points"]) == 87 and not handled
     while s["ticket"]:
         s = flow.request("step", s["ticket"])
     assert s["done"] == 87 and not s["points"]
@@ -315,7 +341,7 @@ def test_desktop_recovery_budget(mission, monkeypatch, failure):
         origin = (0, 0, 0)
         trees = [1]
 
-        def refresh(self):
+        def refresh(self,kinds=None):
             self.origin = self.sample()
 
         def approach(self, stop, log):
@@ -362,7 +388,7 @@ def test_food_shortage_parks_only_chopping(mission, monkeypatch):
         origin = (0, 0, 0)
         trees = [1]
 
-        def refresh(self):
+        def refresh(self,kinds=None):
             self.origin = self.sample()
 
     nav = Island()
@@ -384,6 +410,33 @@ def test_food_shortage_parks_only_chopping(mission, monkeypatch):
     assert s["reason"] == "no_stamina"
     assert s["done"] == 1 and s["skipped"] == 0 and len(s["points"]) == 1
 
+
+
+def test_dig_repositions_before_cross_island_detour(mission, monkeypatch):
+    class Island(Driver):
+        graph = Graph()
+        origin = (0, 0, 0)
+        trees = []
+
+        def refresh(self,kinds=None):
+            self.origin = self.sample()
+
+    nav = Island()
+    model = "10202_Scene_199qita_tubao(Clone)"
+    nav.radar_objects = [dict(id=10202,names=[model],xyz=(x,0,.3)) for x in (1.5,31.5)]
+    calls = []
+    def perform(driver,stop):
+        calls.append((stop["xyz"][0],stop["ground"],stop["keep_shovel"]))
+        return Result(False,"invalid_stance") if len(calls)==1 else Result(True,"dug")
+    monkeypatch.setitem(mission["ACTIONS"],"dig",Action(resolve,perform))
+    flow = mission["DesktopFlow"](nav)
+    s = flow.request("begin","dig")
+    while s["ticket"]:
+        s = flow.request("step",s["ticket"])
+    assert [x for x,_,_ in calls]==[1.5,1.5,31.5]
+    assert [keep for _,_,keep in calls]==[True,True,False]
+    assert calls[0][1]!=calls[1][1]
+    assert s["done"]==2 and not s["skipped"]
 
 
 def test_resume_nearby_tree_before_cross_island_detour(mission):

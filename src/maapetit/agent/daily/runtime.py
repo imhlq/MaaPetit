@@ -234,6 +234,8 @@ class Runtime:
                 {"MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": display if saved else text}}},
             )
 
+    fishing_replay = None
+
     def capture(self, *, stop_on_bad_frame: bool = True) -> Frame:
         with _budget_timed("capture"):
             return self._capture_inner(stop_on_bad_frame=stop_on_bad_frame)
@@ -260,6 +262,8 @@ class Runtime:
         self.frame_viewport = viewport
         self._viewport_generation = generation
         record_perf_sample("capture", elapsed_ms, frame_wh=viewport.frame_size)
+        if self.fishing_replay is not None:
+            self.fishing_replay.capture(normalized)
         return normalized
 
     @property

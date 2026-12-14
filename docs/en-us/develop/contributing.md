@@ -2,6 +2,14 @@
 
 Contributions for bug fixes, game patch updates, UI fixes, and bilingual docs are welcome. Focused pull requests tested in-game get reviewed much faster.
 
+## Upstream changes in the memory edition
+
+When both editions provide the same feature, keep the memory edition’s implementation, entry points and configuration. Do not merge the upstream counterpart or restore a parallel legacy workflow unless upstream has a demonstrated, significant advantage. An upstream release alone is insufficient.
+
+Compare success rates, reliability, runtime, resource usage and coverage under the same conditions. Record reproducible evidence before considering an exception. Bring over only the relevant improvements and regression-test the memory workflow. Evaluate independent fixes and features unique to upstream separately.
+
+Tree chopping belongs in the island task planner. Keep the legacy line, tile and blind chopping tasks and presets retired. Preserve white-line detection for pond fishing and tool recognition for equipping the axe.
+
 ## Claim Issues Early to Avoid Duplicate Work
 
 Before starting implementation, please coordinate briefly so multiple contributors do not end up fixing the same issue in parallel:

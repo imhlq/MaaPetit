@@ -102,7 +102,7 @@ Any UI text field (`label`, `description`, `welcome`, `contact`, or `pattern_msg
 | Group `name` | English Label | Icon | Visibility |
 | --- | --- | --- | --- |
 | `routine` | Daily Claims & Navigation | `Gift` | User-visible |
-| `periodic` | Fishing, Cooking & Chopping | `Compass` | User-visible |
+| `periodic` | Fishing & Cooking | `Compass` | User-visible |
 | `game_control` | Game Launch & Exit | `Power` | User-visible |
 | `experimental` | Experimental Tasks | `FlaskConical` | Visible to all users |
 | `daily` | Daily Placeholders | `Calendar` | Development placeholders (`tasks/Daily.json`) |
@@ -139,7 +139,6 @@ Hidden/developer tasks exist for developer testing and manual UI snapshot calibr
 | `DailyClaims` | Daily Claims | `Gift` | `claim_mail` (`true`), `claim_events` (`true`), `claim_footprints` (`true`), `claim_encyclopedia` (`true`), `close_game` (`false`) |
 | `InlandLakeFishing` | Pond Auto-Fishing | `Compass` | `fishing_inland_lake` (`true`), `close_game` (`false`) |
 | `AutoCook` | Auto-Cooking | `ChefHat` | `auto_cook` (`true`), `close_game` (`false`) |
-| `TreeChopping` | Auto Tree Chopping | `TreePine` | `tree_chopping` (`true`), `close_game` (`false`) |
 | `CoastalFishing` | Coastal Patrol Fishing | `Compass` | `fishing_coastal` (`true`), `close_game` (`false`) |
 | `BazaarBridgeFishing` | Bazaar Bridge Fishing | `Compass` | `fishing_bazaar_bridge` (`true`), `close_game` (`false`) |
 

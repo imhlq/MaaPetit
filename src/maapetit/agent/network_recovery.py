@@ -19,6 +19,7 @@ import numpy as np
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.client_config import node_action_params
+from maapetit.agent.fishing_telegram import queue_fishing_event
 from maapetit.agent.task_control import task_time
 
 if TYPE_CHECKING:
@@ -802,6 +803,7 @@ class NetworkReconnectGuard:
             f"检测到网络波动/断线弹窗，正在尝试点击「重新连接」返回世界"
             f"（短时间第 {attempt_no}/{self._config.max_retries} 次，最长等待 {int(round(max_wait_s))} 秒）……"
         )
+        queue_fishing_event(runtime, curr, f"检测到网络断线，开始重连（第 {attempt_no} 次）。")
         # Always hold Alt when clicking the disconnect dialog so a locked 3D camera cursor never
         # swallows the first click and every reconnect click is strictly counted against max_retries.
         last_modal_click_at = now

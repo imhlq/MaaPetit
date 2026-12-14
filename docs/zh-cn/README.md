@@ -17,9 +17,9 @@
   - [日常领奖与自动寻路](manual/features/daily.md)：飞件箱、活动中心、足迹手册、万象收藏、星空街市每日交游、兑换码与 3D 自动寻路。
   - [自动钓鱼](manual/features/fishing.md)：海岸巡逻、鱼塘沿线与星空街市绕桥三种模式，含金边筛选、焕彩鱼获统计与自动进食保护。
   - [自动做菜](manual/features/cooking.md)：灶台连续烹饪、自选食材品质范围与高品质确认弹窗处理。
-  - [自动砍树](manual/features/tree-chopping.md)：沿白线路线自动砍树，路线铺法与参数选项。
+  - [全岛任务砍树](manual/features/tree-chopping.md)：在寻路任务中按地图选择可砍树木，核验站位和命中。
   - [常驻辅助（11 项）](manual/features/resident-assist.md)：手动探索期间的 11 项后台辅助、全局热键、对话菜单避让与自动拾取过滤。
-  - [内置规划工作台](manual/features/workbenches.md)：农作物与堆肥 N-P-K、13 花系杂交排阵、165 道料理食谱与手头食材反查。
+  - [内置规划工作台](manual/features/workbenches.md)：农作物与堆肥 N-P-K、13 花系杂交排阵、165 道料理食谱与库存菜谱推荐。
 - [设置、主题与更新](manual/settings.md)：语言与 8 套配色主题、游戏键位、局域网 Web 服务、在线增量更新与匿名诊断采样。
 - [AI 助手与 MCP 接入](manual/ai-assistant.md)：连接你自己的 Codex 或 Claude Code，通过本地 stdio MCP 读取手册或修改配置。
 - [常见问题与排障](manual/faq.md)：运行库报错、截图黑屏、按键无响应、HDR 偏色、钓鱼漏抛与日志导出反馈。

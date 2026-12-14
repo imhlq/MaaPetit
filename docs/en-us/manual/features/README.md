@@ -12,7 +12,6 @@ Click `+` on the top bar to create a tab from a built-in preset:
 | **Pond Auto-Fishing** | `Pond Auto-Fishing` | Follow a [white line along the pond bank](pond-fishing.md) and cast at fish shadows |
 | **Auto-Cooking** | `Auto-Cooking` | Cook common ingredients in batches at a stove |
 | **Coastal Patrol Fishing** | `Coastal Patrol Auto-Fishing` | Hands-free shoreline patrol along home-planet or island beaches |
-| **Auto Tree Chopping** | `Auto Tree Chopping` | Follow a [white-line route](tree-chopping.md) and chop trees at marked spots |
 | **Bazaar Bridge Fishing** | `Galactic Bazaar Bridge Auto-Fishing` | Four-corner H-route patrol on the Galactic Bazaar canal arch bridge |
 
 Click `+` (**New Tab**) on the tab bar to create additional tabs for separate routines. Right-click any tab to rename, duplicate, reorder, or share it via **Export Config** and **Import Config** (clipboard text or `.txt` file).
@@ -39,7 +38,7 @@ Once the main HUD is stable after returning home, the default route moves backwa
 
 ## Adding Tasks & Special Actions
 
-Click **Add Task** on the bottom bar to append tasks from four feature groups (**Daily Claims**, **Game Control**, **Fishing, Cooking & Chopping**, and **Experimental Tasks**), **Pre-tasks**, or **Special Tasks**:
+Click **Add Task** on the bottom bar to append tasks from four feature groups (**Daily Claims**, **Game Control**, **Fishing & Cooking**, and **Experimental Tasks**), **Pre-tasks**, or **Special Tasks**:
 
 ![Add Task panel](../../../images/add-task.png)
 
@@ -72,6 +71,6 @@ Add these from **Add Task -> Game Control** (or **Pre-tasks**) for end-to-end un
 - [Auto-Fishing](fishing.md): Coastal Patrol, Pond Auto-Fishing, and Bazaar Bridge fishing modes, golden-rim filters, radiant catch tracking, and safe auto-eat.
 - [Pond Auto-Fishing](pond-fishing.md): Pondside white-line patrol track layout, closed-loop best practices, options, and troubleshooting.
 - [Auto-Cooking](cooking.md): Batch stovetop cooking with configurable ingredient quality ranges and confirmation handling.
-- [Auto Tree Chopping](tree-chopping.md): Chops trees along a white-line route; route layout and options.
+- [Island tree chopping](tree-chopping.md): Select reachable trees on the island map and verify each hit.
 - [Resident Assist (11 Items)](resident-assist.md): Lightweight helpers for manual exploration, global hotkeys, dialogue menu protection, and pickup filters.
 - [Planning Workbenches](workbenches.md): Offline calculators and trackers for crops & N-P-K compost, flower hybridizing, and all 165 cooking recipes.

@@ -11,8 +11,7 @@ mission = runpy.run_path(str(Path(__file__).with_name("memory-mission.py")))
 
 def verify_stand(nav, stop):
     # Exercise the real approach and facing controller without tool input.
-    nav.working = True
-    try:
+    with mission["field_actions"].scanning(nav,"trees"):
         nav.sample()
         state = mission["wood"].state_at(nav, stop)
         if not state:
@@ -21,8 +20,6 @@ def verify_stand(nav, stop):
         p = nav.sample()
         nav.report(stance=p, distance=math.dist(p, stop["xyz"]), yaw=nav.yaw, tree=state)
         return result
-    finally:
-        nav.working = False
 
 
 def main():

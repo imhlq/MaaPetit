@@ -55,7 +55,7 @@ class Pace:
         self.events = []
         self.open_since = None
 
-    def update(self, pos, now, room):
+    def update(self, pos, now, room, *, sprint_room=4.6):
         # Sprint is a toggle. Reconcile with measured motion before turning it on.
         if self.anchor is None:
             self.anchor = pos, now
@@ -68,7 +68,7 @@ class Pace:
                     self.fast = True
                 elif 2.1 < self.speed < 3.28:
                     self.fast = False
-        if room < 4.6:
+        if room < sprint_room:
             self.open_since = None
         elif self.open_since is None:
             self.open_since = now
@@ -110,6 +110,7 @@ class Travel:
         self.hazards = {}
         for p in hazards:
             self.hazards.setdefault((p[0]//7, p[2]//7), []).append(p)
+        self.yield_ground = None
         self.grounded = grounded
         self.actors = []
         self.previous = None

@@ -64,6 +64,21 @@ class Budget:
     remaining: int | None = None
 
 
+def execute_stop(nav, action, stop, log):
+    """Run one planned stop for either the desktop scheduler or a CLI stage."""
+    _, check, release, _ = nav.controls()
+    try:
+        check()
+        nav.approach(stop, log)
+        release()
+        check()
+        result = action.perform(nav, stop)
+        check()
+        return result, nav.sample()
+    finally:
+        release()
+
+
 def run(stages, nav, order, log, *, live=False, limit=None) -> bool:
     """Only a verified action advances progress. Never replay ambiguous inputs."""
     budget = limit if isinstance(limit, Budget) else Budget(limit)
@@ -104,17 +119,7 @@ def run(stages, nav, order, log, *, live=False, limit=None) -> bool:
             for stop in batch:
                 if live:
                     start = time.monotonic()
-                    _, check, release, _ = nav.controls()
-                    try:
-                        check()
-                        nav.approach(stop, log)
-                        release()
-                        check()
-                        result = stage.action.perform(nav, stop)
-                        check()
-                        pos = nav.sample()
-                    finally:
-                        release()
+                    result, pos = execute_stop(nav, stage.action, stop, log)
                     emit(xyz=stop["xyz"], id=stop.get("id"), status=result.reason,
                          verified=result.verified, seconds=round(time.monotonic()-start, 2),
                          pos=pos)

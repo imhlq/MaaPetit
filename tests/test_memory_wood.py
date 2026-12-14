@@ -10,6 +10,14 @@ def state(n):
     return dict(counter48=999-n, counter52=3-n, listCount=n, rawEntries=[2358]*n, fruitFlags=[])
 
 
+def test_index_matches_live_lookup_across_tile_boundary():
+    target = dict(id=1,xyz=(-.01,0,.99))
+    near = dict(id=1,xyz=(.01,0,1.01),state=state(0))
+    for trees in ([near],[near,near],[dict(near,id=2)],[dict(near,xyz=(0,.6,1))]):
+        nav = SimpleNamespace(trees=trees)
+        assert wood.tree_lookup(trees)(target) == wood.state_at(nav,target)
+
+
 def test_swing_requires_matching_counters_and_append():
     for n in range(3):
         assert wood.hit_confirmed(state(n), state(n+1))
@@ -86,7 +94,7 @@ def test_feedback_loop(monkeypatch, mode):
                 tree["state"] = state(2)
             return "ready"
 
-        monkeypatch.setattr(wood, "energy", energy)
+        monkeypatch.setattr(field, "energy", energy)
     if mode == "interrupted":
         with pytest.raises(InterruptedError):
             wood.chop(nav, tree)
@@ -114,7 +122,7 @@ def test_energy_shortcut_requires_opt_in_and_visible_slot(allow, configured, pre
                                food_configured=configured, hunger_zero=not actions, low_stamina_toast=False))
     nav = SimpleNamespace(runtime=runtime, controls=lambda: (None, lambda: None, None, None),
                           allow_food=allow, food_vision=detector, report=lambda **kw: None)
-    assert wood.energy(nav) == ("ready" if presses else "no_stamina")
+    assert field.energy(nav) == ("ready" if presses else "no_stamina")
     assert actions == ["food"] * presses
 
 
@@ -132,7 +140,7 @@ def test_food_requires_recent_confirmation(readings, expected):
         low_stamina_toast=False))
     nav = SimpleNamespace(runtime=runtime, controls=lambda: (None, lambda: None),
                           allow_food=True, food_vision=detector, report=lambda **kw: None)
-    assert wood.energy(nav) == ("ready" if expected else "no_stamina")
+    assert field.energy(nav) == ("ready" if expected else "no_stamina")
     assert actions == expected
 
 
@@ -146,3 +154,24 @@ def test_partial_tree_requires_exact_prior_state():
     assert wood.resolve(scene, spec)[0]["resume"] == state(1)
     t["state"] = state(2)
     assert not wood.resolve(scene, spec)
+
+
+def test_memory_chop_is_the_only_tree_workflow():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+
+    def load(path):
+        return json.loads((root / path).read_bytes())
+
+    fragments = [load(path) for path in load("interface.json")["import"]]
+    assert not any(task["name"] == "tree_chopping" for f in fragments for task in f.get("task", []))
+    assert not any(task["name"] == "tree_chopping" for f in fragments
+                   for preset in f.get("preset", []) for task in preset["task"])
+    assert "MaaPetit_TreeChopping" not in load("resource/pipeline/common.json")
+    assert not any(key.startswith("TreeChopping_") for f in fragments for key in f.get("option", {}))
+    for language in ("zh_cn", "en_us"):
+        strings = load(f"resource/i18n/{language}.json")
+        assert "option.InlandLakeFishing_SunHours.label" in strings
+        assert "task.tree_chopping.label" not in strings

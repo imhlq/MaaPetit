@@ -1,14 +1,8 @@
 """Reusable white-line route navigator for 《星布谷地》(Petit Planet).
 
 Follows a 1-tile-wide continuous path paved with 耕种土路 + 绿茵场 white line
-(`maapetit.agent.tree_chopping_line`) in maximum top-down camera pitch so `W`
-always walks forward along the line. Shared by:
-- auto tree chopping (`action/tree_chopping_line_route.py`), which steps onto
-  beside-the-line task tiles to chop and stops at the route end;
-- inland lake auto-fishing (`action/inland_lake_fishing.py`), which walks along
-  the line scanning for fish shadows, stops to aim/cast/reel, restores pitch and
-  yaw after each catch, and loops continuously (naturally on closed loops, or by
-  turning 180° at dead ends on open routes).
+(`maapetit.agent.route_line`) in maximum top-down camera pitch so `W`
+always walks forward along the line. Pond fishing uses it for patrol and turns.
 
 Registration-free module: safe to import from actions and unit tests without
 triggering `@agent_action` registration.
@@ -28,7 +22,7 @@ from maapetit.agent.img_types import Frame
 from maapetit.agent.navigation import controller as _nav_ctrl
 from maapetit.agent.navigation.beacon_nav import VK_LSHIFT, _is_sprinting
 from maapetit.agent.navigation.controller import ForegroundInput
-from maapetit.agent.tree_chopping_line import (
+from maapetit.agent.route_line import (
     GAME_DEFAULT_SUNRISE_H,
     GAME_DEFAULT_SUNSET_H,
     LEG_MAX_GAP_ROWS,
@@ -41,11 +35,11 @@ from maapetit.agent.tree_chopping_line import (
     observe_line_route,
     set_line_light,
 )
-from maapetit.agent.tree_chopping_vision import (
+from maapetit.agent.route_geometry import (
     GRID_STEP_X,
     GRID_STEP_Y,
     PLAYER_TILE_CENTER_XY,
-    ForwardChopTile,
+    RouteLandmark,
 )
 
 _LSHIFT_BINDING = Binding("key", VK_LSHIFT)
@@ -119,9 +113,9 @@ class RouteView(Protocol):
     def rail_x(self) -> float | None: ...
 
     @property
-    def tiles(self) -> tuple[ForwardChopTile, ...]: ...
+    def tiles(self) -> tuple[RouteLandmark, ...]: ...
 
-    def side_tiles(self) -> list[ForwardChopTile]: ...
+    def side_tiles(self) -> list[RouteLandmark]: ...
 
 
 RouteObserver = Callable[[Frame], RouteView]
@@ -381,8 +375,8 @@ def recenter_on_rail(
 
 
 def measure_forward_progress(
-    prev_tiles: Sequence[ForwardChopTile],
-    tiles: Sequence[ForwardChopTile],
+    prev_tiles: Sequence[RouteLandmark],
+    tiles: Sequence[RouteLandmark],
     rail_shift_dx: float,
     expect_px: float,
 ) -> float | None:
@@ -583,7 +577,7 @@ class LineAdvanceOutcome:
 
 
 class LineRouteNavigator:
-    """Stateful white-line route follower shared across tree chopping and inland lake fishing."""
+    """Stateful white-line route follower for inland lake fishing."""
 
     def __init__(
         self,

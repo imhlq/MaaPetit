@@ -223,6 +223,8 @@ def _leg(plan, read, drive, check, release, clock, deadline, heading, travel):
         while True:
             check()
             now = clock()
+            if not jump and travel is not None and travel.yield_ground:
+                travel.yield_ground(pos,now)
             gap = horizontal(pos, target)
             if not (jump or lip or final) and gap <= 2.5:
                 ahead = lookahead(travel,pos,steps,index)
