@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
 from .memory_motion import Reroute, distance as horizontal
+from .memory_flight import TakeoffMisaligned
 
 DIRECTIONS = (("forward",), ("forward", "right"), ("right",), ("backward", "right"),
               ("backward",), ("backward", "left"), ("left",), ("forward", "left"))
@@ -49,6 +50,24 @@ def guarded_sample(pool, sample, check):
     return pending.result()
 
 
+def resync_walk(travel, old, suspect, target, read, check):
+    """Keys are up. Accept a reverted outlier or verified progress along this leg."""
+    check()
+    time.sleep(.14)
+    first = read()
+    time.sleep(.08)
+    check()
+    pos = read()
+    reverted = math.dist(old,pos) <= .5
+    advanced = (math.dist(suspect,pos) <= .8 and horizontal(old,pos) <= 4
+                and horizontal(pos,target) < horizontal(old,target)
+                and travel.visible and travel.visible(old,pos,[]))
+    if (math.dist(first,pos) > .18 or not travel.grounded(pos)
+            or not (reverted or advanced)):
+        raise ValueError("坐标突变，无法确认原路线，导航已停止")
+    return pos
+
+
 def follow(plan, sample, drive, check, release, *, clock=time.monotonic, travel=None):
     limit = clock()+540
     def expires(route):
@@ -75,6 +94,11 @@ def follow(plan, sample, drive, check, release, *, clock=time.monotonic, travel=
                 pos = read()
                 if travel is None or clock() >= deadline or horizontal(pos, event.pos) > .8:
                     raise ValueError("无法安全重新规划")
+                if event.reason == "takeoff":
+                    if not travel.grounded or not travel.grounded(pos) or abs(pos[1]-event.pos[1])>.22:
+                        raise ValueError("起跳前坐标不稳定，已停止")
+                    if travel.crossings and event.lip is not None:
+                        travel.crossings.record(event.lip,event.target,False)
                 # Do not reuse a bearing that just drove away from its waypoint.
                 heading = None if event.reason == "bearing" else event.heading
                 def refresh():
@@ -302,7 +326,10 @@ def _leg(plan, read, drive, check, release, clock, deadline, heading, travel):
                     current = None
                     pos = read()
                     continue
-                pos = travel.flight.prepare(pos,target,read,drive,release,clock)
+                try:
+                    pos = travel.flight.prepare(pos,target,read,drive,release,clock)
+                except TakeoffMisaligned as exc:
+                    raise Reroute("takeoff",pos,target,None,[],lip=leg_start) from exc
                 gap = horizontal(pos,target)
                 new = travel.flight.run(pos,target,read,drive,release,clock,travel.grounded)
             else:
@@ -314,7 +341,15 @@ def _leg(plan, read, drive, check, release, clock, deadline, heading, travel):
             moved = horizontal(pos, new)
             total += moved
             if moved > (4 if jump else 2):
-                raise ValueError("坐标突变，导航已停止")
+                release()
+                if jump or travel is None or not travel.grounded:
+                    raise ValueError("坐标突变，导航已停止")
+                travel.pace.slow(clock())
+                stable = resync_walk(travel, pos, new, target, read, check)
+                if horizontal(stable,target) <= tolerance and abs(stable[1]-target[1]) <= .32:
+                    pos, current = stable, None
+                    continue
+                raise Reroute("resync", stable, target, None, [])
             if jump:
                 new, retry = landing(travel,leg_start,pos,target,new,heading,retried,read)
                 if retry:

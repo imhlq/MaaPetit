@@ -1,3 +1,4 @@
+import { useRadarReady } from '@/stores/radarStore';
 import { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -16,6 +17,7 @@ import {
   Hand,
   MessageSquareMore,
   Music,
+  Radar,
   Rabbit,
   RotateCcw,
   Shell,
@@ -56,6 +58,7 @@ export const ASSIST_ITEMS: readonly AssistItemMeta[] = [
   { key: 'AssistAutoCatch', category: 'activity', icon: Shell },
   { key: 'AssistAutoBug', category: 'activity', icon: Bug },
   { key: 'AssistHarvestStats', category: 'activity', icon: ClipboardList },
+  { key: 'AssistRadarBroadcast', category: 'activity', icon: Radar },
   { key: 'AssistRhythm', category: 'activity', icon: Music },
   { key: 'AssistCooking', category: 'activity', icon: CookingPot },
   { key: 'AssistCrafting', category: 'activity', icon: Hammer },
@@ -129,11 +132,12 @@ export function ResidentAssistModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, isPage, onClose]);
 
+  const visibleItems = useAssistItems();
   const selectedCount = useMemo(
-    () => ASSIST_ITEMS.filter((item) => !!explorationSettings[item.key]).length,
-    [explorationSettings],
+    () => visibleItems.filter((item) => !!explorationSettings[item.key]).length,
+    [explorationSettings, visibleItems],
   );
-  const totalCount = ASSIST_ITEMS.length;
+  const totalCount = visibleItems.length;
 
   if (!open) return null;
 
@@ -148,7 +152,7 @@ export function ResidentAssistModal({
     const store = useAppStore.getState();
     store.setExplorationFeature(feature, next);
     if (!next && useExplorationStore.getState().enabled) {
-      const stillAny = explorationFeatures.some(
+      const stillAny = visibleItems.some(
         ({ key }) => key !== feature && !!store.explorationSettings[key],
       );
       if (!stillAny) {
@@ -163,20 +167,20 @@ export function ResidentAssistModal({
       return;
     }
     const store = useAppStore.getState();
-    const hasAny = explorationFeatures.some(({ key }) => !!store.explorationSettings[key]);
+    const hasAny = visibleItems.some(({ key }) => !!store.explorationSettings[key]);
     if (!hasAny) return;
     setExplorationEnabled(true);
   };
 
   const handleToggleCategory = (category: ExplorationCategory, enableAll: boolean) => {
     const store = useAppStore.getState();
-    const items = ASSIST_ITEMS.filter((item) => item.category === category);
+    const items = visibleItems.filter((item) => item.category === category);
     for (const item of items) {
       store.setExplorationFeature(item.key, enableAll);
     }
     if (!enableAll && useExplorationStore.getState().enabled) {
       const updated = useAppStore.getState().explorationSettings;
-      const stillAny = explorationFeatures.some(({ key }) => !!updated[key]);
+      const stillAny = visibleItems.some(({ key }) => !!updated[key]);
       if (!stillAny) {
         setExplorationEnabled(false);
       }
@@ -185,7 +189,7 @@ export function ResidentAssistModal({
 
   const handleDisableAll = () => {
     const store = useAppStore.getState();
-    for (const item of ASSIST_ITEMS) {
+    for (const item of visibleItems) {
       store.setExplorationFeature(item.key, false);
     }
     if (useExplorationStore.getState().enabled) {
@@ -196,6 +200,7 @@ export function ResidentAssistModal({
   const handleResetDefaults = () => {
     const store = useAppStore.getState();
     for (const feature of explorationFeatures) {
+      if (!visibleItems.some(item => item.key === feature.key)) continue;
       store.setExplorationFeature(feature.key, feature.defaultValue);
     }
   };
@@ -383,7 +388,7 @@ export function ResidentAssistModal({
         <div className={clsx(isPage ? 'w-full space-y-3' : 'space-y-3.5')}>
           {CATEGORIES.map((category) => {
             const GroupIcon = category.icon;
-            const items = ASSIST_ITEMS.filter((item) => item.category === category.id);
+            const items = visibleItems.filter((item) => item.category === category.id);
             const groupSelected = items.filter((item) => !!explorationSettings[item.key]).length;
             const allOn = groupSelected === items.length;
             return (
@@ -646,4 +651,10 @@ export function ResidentAssistModal({
     </div>,
     document.body,
   );
+}
+
+const STANDARD_ITEMS = ASSIST_ITEMS.filter(item => item.key !== 'AssistRadarBroadcast');
+
+export function useAssistItems() {
+  return useRadarReady() ? ASSIST_ITEMS : STANDARD_ITEMS;
 }

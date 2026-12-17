@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from maapetit.agent.img_types import Frame
+from maapetit.agent.img_types import F32Array, Frame, U8Array
 from maapetit.agent.daily.runtime import RESOURCE
 
 
@@ -82,6 +82,7 @@ class ToolCatchVision:
         self._image_root = image_root
         self._catch_icon_name = catch_icon_name
         self._catch_templates: list[tuple[Frame, Frame]] = []
+        self._bounds: list[tuple[F32Array, U8Array, float]] = []
         self._load_templates()
 
     def _load_templates(self) -> None:
@@ -100,6 +101,20 @@ class ToolCatchVision:
                     ta = alpha if abs(scale - 1.0) < 1e-6 else cv2.resize(alpha, (sw, sh), interpolation=cv2.INTER_NEAREST)
                     m3 = cv2.merge([ta, ta, ta])
                     self._catch_templates.append((np.ascontiguousarray(tb), np.ascontiguousarray(m3)))
+                    # Project onto the yellow channel (G+R). For a template whose
+                    # centered energy fraction in this direction is r, a projected
+                    # correlation c bounds the full score by sqrt(1-r+r*max(c,0)^2)
+                    # by Cauchy-Schwarz. Only reject provably weak candidates.
+                    colors = tb[ta != 0].astype(np.float64)
+                    energy = colors.var(axis=0).sum() if colors.size else 0.
+                    fraction = colors[:,1:].sum(axis=1).var() / (2*energy) if energy else 0.
+                    minimum = 1 - (1-CATCH_ICON_THRESHOLD**2)/fraction if fraction else 0.
+                    threshold = float(np.sqrt(max(0.,minimum))) - .03
+                    self._bounds.append((self._yellow(tb), np.ascontiguousarray(ta, dtype=np.uint8), threshold))
+
+    @staticmethod
+    def _yellow(bgr: Frame) -> F32Array:
+        return cv2.add(bgr[:,:,1], bgr[:,:,2], dtype=cv2.CV_32F) - 255.
 
     @property
     def ready(self) -> bool:
@@ -125,10 +140,17 @@ class ToolCatchVision:
 
         for px0, py0, px1, py1 in boxes:
             sub = crop[py0:py1, px0:px1]
-            for tpl_bgr, tpl_mask in self._catch_templates:
+            yellow = None
+            for (tpl_bgr, tpl_mask), (projected, mask, threshold) in zip(self._catch_templates, self._bounds):
                 sh, sw = tpl_bgr.shape[:2]
                 if sub.shape[0] < sh or sub.shape[1] < sw:
                     continue
+                if threshold > 0:
+                    if yellow is None:
+                        yellow = self._yellow(sub)
+                    possible = cv2.matchTemplate(yellow, projected, cv2.TM_CCOEFF_NORMED, mask=mask)
+                    if np.max(possible) < threshold:
+                        continue
                 cc_map = cv2.matchTemplate(sub, tpl_bgr, cv2.TM_CCOEFF_NORMED, mask=tpl_mask)
                 _, max_val, _, _ = cv2.minMaxLoc(cc_map)
                 if not np.isfinite(max_val):

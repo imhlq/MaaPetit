@@ -10,8 +10,9 @@ import pytest
 @pytest.fixture
 def trial():
     root = Path(__file__).resolve().parents[1]
-    if not (root.parent / "tools/island_paths.py").is_file():
-        pytest.skip("需要配套雷达工作区")
+    from maapetit.radar_client import available
+    if not available():
+        pytest.skip("需要独立安装 PetitRadar")
     return runpy.run_path(str(root / "scripts/memory-insect.py"))
 
 
@@ -53,6 +54,41 @@ def test_no_swing_if_prompt_lost_or_frame_stale(trial):
     assert net.swing(nav,seen=0) is None
 
 
+def test_expired_prompt_never_strikes_or_repeats_detection(trial):
+    net = trial["Net"](shore=True)
+    f = np.zeros((720,1280,3),dtype=np.uint8)
+    h,w = net.icons["tab"].shape[:2]
+    f[543:543+h,1196:1196+w] = net.icons["tab"]
+    assert net.match(f,"tab")
+    nav = NS(runtime=NS(hold_key=lambda *_:pytest.fail("expired input")),
+             controls=lambda:(None,lambda:None,lambda:None,None))
+    net.prompt = NS(detect=lambda _:pytest.fail("repeated detection"))
+    assert net.swing(nav,prompt_frame=f,prompt_hit=NS(icon_score=.98),
+                     captured_at=time.perf_counter()-.12) is None
+
+
+@pytest.mark.parametrize("shore",[True,False])
+def test_color_bound_preserves_full_score_across_scales(trial,shore):
+    tool = trial["Net"](shore=shore)
+    detector = tool.prompt
+    reference = type(detector)(trial["ROOT"]/"resource/image/exploration")
+    reference._bounds = [(a,b,-1.) for a,b,_ in reference._bounds]
+    rng = np.random.default_rng(50)
+    frame = np.zeros((720,1280,3),dtype=np.uint8)
+    for template,mask in detector._catch_templates:
+        h,w = template.shape[:2]
+        for noise in (0.,.2,.35,.55,1.):
+            crop = frame[220:220+h+12,405:405+w+12]
+            crop[:] = rng.integers(0,256,crop.shape,dtype=np.uint8)
+            dest = crop[6:6+h,6:6+w]
+            dest[:] = np.where(mask!=0,template*(1-noise)+dest*noise,dest)
+            boxes = [(165,120,165+w+12,120+h+12)]
+            expected = reference.detect(frame,candidates=boxes)
+            assert detector.detect(frame,candidates=boxes)==expected
+            if not noise:
+                assert expected and expected.icon_score>.98
+
+
 def test_stamina_blocks_execution_and_releases(trial,monkeypatch):
     released = []
     nav = NS(controls=lambda:(None,lambda:None,lambda:released.append(True),None))
@@ -67,6 +103,31 @@ def test_never_switch_to_neighbour_when_target_lost(trial):
     tool = NS(match=lambda *_:True,prompt=NS(detect=lambda _:None))
     feed = (dict(xyz=[0,0,0],wildlife=[bug(k,.1,time.time_ns()//1000000)]) for k in [1,2])
     assert trial["observe"](nav,feed,tool,{"butterfly"},None)["result"] == "lost"
+
+
+@pytest.mark.parametrize("recovers",[True,False])
+def test_camera_loss_brakes_and_rechecks_without_turning_blind(trial,monkeypatch,recovers):
+    clock = [1.]
+    events = []
+    def wait(dt):
+        clock[0] += dt
+    monkeypatch.setitem(trial["observe"].__globals__,"time",
+                        NS(monotonic=lambda:clock[0],perf_counter=time.perf_counter,time_ns=time.time_ns))
+    nav = NS(controls=lambda:(lambda *_:events.append("down"),lambda:None,
+                              lambda:events.append("up"),None),
+             graph=NS(_nearest=lambda p,r:[(0,p,0)]),sample=lambda:[0,0,0],
+             runtime=NS(capture=lambda:None,_foreground_input=lambda:NS(wait=wait)),
+             turn=lambda _:pytest.fail("blind steering"),mouse_gain=.0536,camera_yaw=0,yaw=0)
+    tool = NS(match=lambda *_:True,prompt=NS(detect=lambda _:None))
+    monkeypatch.setitem(trial["api"],"walkable_segment",lambda *_:True)
+    def frames():
+        for i in range(40):
+            nav.camera_yaw=0 if i==0 or (recovers and i>=4) else None
+            obj=dict(bug(2 if recovers and i==5 else 1,0,time.time_ns()//1000000),xyz=[0,0,5])
+            yield dict(xyz=[0,0,0],wildlife=[obj])
+    result=trial["observe"](nav,frames(),tool,{"butterfly"},None)
+    assert result["result"]==("lost" if recovers else "camera_unavailable")
+    assert events==["down","up"]*(2 if recovers else 1)
 
 
 def test_continuous_tracking_and_braking():
@@ -155,7 +216,7 @@ def test_refresh_rejects_wrong_island(trial,monkeypatch):
     monkeypatch.setitem(trial["api"],"window",lambda:1)
     monkeypatch.setitem(trial["api"],"iter_live",lambda **_:iter([dict(island=dict(layoutId="other"))]))
     with pytest.raises(ValueError,match="同一地图"):
-        trial["refresh_position"](nav,iter([dict(xyz=[0,0,0])]),dict(layoutId="first",landmarkId="home"))
+        trial["refresh_position"](nav,iter([dict(xyz=[0,0,0])]),dict(layoutId="first",sceneKey="home"))
 
 
 def test_intercept_bounded_and_drops_reversals(trial):
@@ -227,10 +288,10 @@ def test_desktop_net_preview_step_and_reset(trial,monkeypatch,kind,tmp_path):
     model = {"star":"paper","shore":"shrimp","insect":"butterfly"}[kind]
     scope = trial["DesktopNet"].start.__globals__
     point = [0,0,0]
-    identity = dict(layoutId="map",landmarkId="house")
+    identity = dict(layoutId="map",sceneKey="house")
     events = []
     def sample():
-        nav.latest = dict(xyz=point,wildlife=[dict(bug(k,k,time.time_ns()//1000000),model=m)
+        nav.latest = dict(xyz=point,unlocked={"44001":False},wildlife=[dict(bug(k,k,time.time_ns()//1000000),model=m)
                                              for k in (1,2) for m in ("paper","butterfly","opened","shrimp")])
         nav.target_time = time.monotonic()
         return point
@@ -243,7 +304,12 @@ def test_desktop_net_preview_step_and_reset(trial,monkeypatch,kind,tmp_path):
     nav = NS(island=identity,sample=sample,daily_stars=trial["DailyStars"](tmp_path),controls=lambda:(None,lambda:None,lambda:None,None),
              runtime=NS(capture=lambda:None))
     flow = trial["mission"]["DesktopFlow"](nav,trial["DesktopNet"])
+    nav.species_data = ({44001:3}, {model:{44001}})
     preview = flow.request("survey",kind)
+    if kind == "star":
+        assert preview["captureCounts"] is None
+    else:
+        assert preview["captureCounts"] == dict(known=2,identified=2,locked=2,gold=2,purple=0)
     assert {p["kind"] for p in preview["points"]} == {kind}
     assert preview["total"] == 2 and not preview["ticket"] and not events
     token = flow.request("begin",kind+"+food")["ticket"]
@@ -251,6 +317,8 @@ def test_desktop_net_preview_step_and_reset(trial,monkeypatch,kind,tmp_path):
     one = flow.request("step",token)
     assert one["done"] == 1 and len(one["points"]) == 1 and name in one["net"]["last"]
     assert one["net"]["kind"] == kind
+    if kind != "star":
+        assert one["captureCounts"]["locked"] == 1
     with pytest.raises(ValueError):
         flow.request("step",token)
     assert flow.net.tool.shore == (kind=="shore")
@@ -284,7 +352,7 @@ def test_star_catalog_isolation(trial):
 def test_priority_refresh_catch_resume_and_duplicate_suppression(trial,monkeypatch,tmp_path):
     scope = trial["StarWatch"].catch.__globals__
     position = [0.,0.,0.]
-    identity = dict(layoutId="map",landmarkId="house")
+    identity = dict(layoutId="map",sceneKey="house")
     events = []
     rows = []
     def sample():
@@ -341,20 +409,20 @@ def test_priority_interrupt_only_on_walkable_ground(trial):
     assert events == [2] and nav.travel is None
 
 
-def test_minor_tile_update_requires_matching_landmarks_and_position(trial):
+def test_minor_tile_update_requires_matching_session_and_position(trial):
     api = trial["api"]
     vertices = [0]
-    scan = dict(island=dict(layoutId="new",landmarkId="same"),
+    scan = dict(island=dict(layoutId="new",sceneKey="same"),
                 scene=dict(maps=["home"],avatarXYZ=[0,0,0]),
                 radar=dict(navigation=dict(tiles=[dict(x=i,z=0,layer=0,faces=[1],vertices=[i] if i else vertices) for i in range(120)])))
-    nav = NS(island=dict(layoutId="old",landmarkId="same"),sample=lambda:[0,0,0],surface=api["surface"](scan))
+    nav = NS(island=dict(layoutId="old",sceneKey="same"),sample=lambda:[0,0,0],surface=api["surface"](scan))
     vertices[0] = 3
     api["verify_surface"](nav,scan)
     nav.sample = lambda:[2,0,0]
     with pytest.raises(ValueError):
         api["verify_surface"](nav,scan)
     nav.sample = lambda:[0,0,0]
-    nav.island["landmarkId"] = "different"
+    nav.island["sceneKey"] = "different"
     with pytest.raises(ValueError):
         api["verify_surface"](nav,scan)
 
@@ -550,6 +618,52 @@ def test_swing_releases_feedback_at_first_actionable_frame(trial,monkeypatch):
     result = tool.swing(nav,track=bug())
     assert result["result"]=="escaped" and waits==[.075,.075]
 
+def test_contact_rechecked_after_braking(trial):
+    ready = trial["crab_contact_ready"]
+    history = [dict(bug(x=x,seen=t),model="43095_Cre_test")
+               for x,t in [(.3,1000),(.4,1050),(.5,1100)]]
+    nav = NS(crab_history=history,last_pos=[0,0,0],yaw=90)
+    assert ready(nav,history[-1],1100)
+    # 2 m/s: a 50 ms delay shifts contact from 1.26 to 1.36 m.
+    assert not ready(nav,history[-1],1150)
+    assert not ready(nav,dict(history[-1],key=2),1100)
+    nav.yaw = 0
+    assert not ready(nav,history[-1],1100)
+    nav.yaw = 90
+    history[-1]["xyz"][0] = .4
+    assert ready(nav,history[-1],1100) is False
+    history[0]["xyz"][0] = .4
+    assert ready(nav,history[-1],1100)
+    assert not ready(nav,history[-1],1206)
+
+
+def test_fast_feedback_samples_same_target_until_ready(trial,monkeypatch):
+    from maapetit.agent import fishing_vision
+    tool = trial["Net"](shore=True)
+    frame = np.zeros((720,1280,3),dtype=np.uint8)
+    ready = iter([True,False,True])
+    waits,keys = [],[]
+    monkeypatch.setattr(tool,"match",lambda *_:next(ready))
+    monkeypatch.setattr(tool,"prompt",NS(detect=lambda _:NS(icon_score=.98)))
+    monkeypatch.setattr(fishing_vision,"score_catch_toast_frame",lambda _:0.)
+    rt = NS(capture=lambda:frame,hold_key=lambda *_:True,_foreground_input=lambda:NS(wait=waits.append))
+    now = time.time_ns()//1000000
+    history = [dict(bug(x=.5,seen=now-dt),model="43095_Cre_test") for dt in (120,80,40)]
+    nav = NS(runtime=rt,controls=lambda:(None,lambda:None,lambda:None,None),
+             last_pos=[0,0,0],yaw=90,crab_history=history,
+             food_vision=NS(inspect_resident=lambda *a,**k:NS(low_stamina_toast=False)))
+    def sample():
+        keys.append(nav.focus_key)
+        nav.latest = dict(xyz=nav.last_pos,wildlife=[dict(history[-1],xyz=[1,.6,0],seen=now)])
+    nav.sample = sample
+    timing = trial["PursuitTiming"]()
+    result = tool.swing(nav,track=history[-1],timing=timing)
+    assert result["result"]=="escaped" and not waits
+    assert keys==[1,1] and nav.focus_key is None
+    assert timing.summary()["feedback_cycle"]["count"]==2
+    assert {"tool_hidden","tool_return","resume_after_input"} <= timing.values.keys()
+
+
 def test_escape_retries_exactly_once_without_another_energy_scan(trial,monkeypatch):
     events = []
     tool = NS(shore=True,match=lambda *_:True,equip=lambda nav:None)
@@ -566,6 +680,22 @@ def test_escape_retries_exactly_once_without_another_energy_scan(trial,monkeypat
     rows = list(trial["tour"](nav,iter([tick]),tool,{"butterfly":"test"},args,None,{},{}))
     assert len(rows)==1 and rows[0][1]["initial"]["result"]=="escaped"
     assert events==["energy",(7,"butterfly"),(7,"butterfly")]
+
+def test_pursuit_lock_is_temporary_and_compatible_with_older_servers(trial):
+    nav = trial["NetNavigator"]()
+    nav.bugs = nav.stars = True
+    nav.latest = {}
+    seen = []
+    def sample():
+        seen.append(nav.target_mode())
+        return [0,0,0]
+    nav.sample = sample
+    for supported in (False,True,True):
+        nav.focus_supported = supported
+        trial["pursuit_sample"](nav,trial["Radar"](nav),True,(12,"43095_Cre_crab"))
+        assert nav.focus_key is None
+    assert seen == ["+bugs+stars","+bugs+stars+focus:12","+bugs+stars+focus:12"]
+    assert nav.target_mode() == "+bugs+stars"
 
 def test_pursuit_reads_newest_target_and_player_together(trial):
     calls = []
@@ -615,3 +745,55 @@ def test_native_rounding_does_not_drop_a_fresh_crab(trial,monkeypatch):
     assert trial["targets"](tick,{"butterfly"},clock(tick,lock))==[obj]
     obj["seen"]=2000
     assert not trial["targets"](tick,{"butterfly"},clock(tick,lock))
+
+def test_mixed_camera_wait_requires_consecutive_fresh_frames(trial, monkeypatch):
+    clock = [0.]
+    env = trial["camera_ready"].__globals__
+    monkeypatch.setitem(env, "time", NS(monotonic=lambda: clock[0]))
+    frames = iter([None, 15., float("nan"), 0., 1.])
+    adapter = NS(wait=lambda dt: clock.__setitem__(0, clock[0]+dt))
+    nav = NS(runtime=NS(_foreground_input=lambda:adapter))
+    def sample():
+        assert nav.target_time == -float("inf")
+        nav.target_time = clock[0]
+        nav.camera_yaw = next(frames, None)
+    nav.sample = sample
+    assert trial["camera_ready"](nav, lambda:None) == (True, 2, .24)
+    ready, missing, elapsed = trial["camera_ready"](nav, lambda:None)
+    assert not ready and missing > 1 and 2 <= elapsed < 2.1
+    def cancel():
+        raise ValueError("cancel")
+    with pytest.raises(ValueError, match="cancel"):
+        trial["camera_ready"](nav, cancel)
+
+
+def test_five_camera_losses_do_not_retire_the_same_target(trial, monkeypatch):
+    env = trial["tour"].__globals__
+    tick = dict(xyz=[0,0,0],wildlife=[bug(7,1,time.time_ns()//1000000)])
+    nav = NS(controls=lambda:(None,lambda:None,lambda:None,None),runtime=NS(capture=lambda:None),
+             sample=lambda:tick["xyz"],latest=tick,target_time=time.monotonic())
+    tool = NS(shore=True,match=lambda *_:True,equip=lambda nav:None)
+    outcomes = iter([dict(result="camera_unavailable")]*5 + [dict(result="caught",caught="test")])
+    monkeypatch.setitem(env,"observe",lambda *a,**kw:next(outcomes))
+    monkeypatch.setitem(env,"camera_ready",lambda *_:(True,0,.06))
+    monkeypatch.setattr(trial["field_actions"],"energy",lambda nav:"ready")
+    args = NS(mixed=True,limit=1,seconds=60,food_limit=0,min_distance=0,evidence=False)
+    steps = trial["tour"](nav,trial["Radar"](nav),tool,{"butterfly":"test"},args,None,{}, {})
+    for _ in range(5):
+        attempted,row = next(steps)
+        assert not attempted and row["paused"] and row["result"]=="camera_unavailable"
+    attempted,row = next(steps)
+    assert attempted=={(7,"butterfly")} and row["result"]=="caught"
+
+
+def test_mixed_pursuit_survives_empty_live_frame(trial,monkeypatch):
+    tool = NS(shore=True,match=lambda *_:True,equip=lambda nav:None)
+    nav = NS(controls=lambda:(None,lambda:None,lambda:None,None),runtime=NS(capture=lambda:None),
+             sample=lambda:[0,0,0])
+    monkeypatch.setitem(trial["tour"].__globals__,"observe",lambda *a,**kw:dict(result="caught",caught="test"))
+    monkeypatch.setattr(trial["field_actions"],"energy",lambda nav:"ready")
+    tick = dict(xyz=[0,0,0],wildlife=[bug(7,1,time.time_ns()//1000000)])
+    args = NS(mixed=True,limit=1,seconds=60,food_limit=0,min_distance=0,evidence=False)
+    steps = trial["tour"](nav,iter([dict(tick,wildlife=[]),tick]),tool,{"butterfly":"test"},args,None,{},{})
+    assert next(steps)[1]["stop"]=="net_empty"
+    assert next(steps)[1]["result"]=="caught"

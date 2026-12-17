@@ -840,7 +840,7 @@ export function FlowerWorkbenchModal({
             <div className="mp-page-header-right">
               <LoadCodex status={status} />
               <HandbookProgressPill
-                label="本地规划"
+                label={status.enhanced ? '本地规划' : t('handbook.progress')}
                 current={status.manualCount}
                 total={totalCatalogColors}
               />

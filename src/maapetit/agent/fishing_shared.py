@@ -650,6 +650,7 @@ class CastReelPolicy:
     escaped_retract_log_fmt: str
     incomplete_reel_log_fmt: str
     red_line_bounds: tuple[int, int, int, int]
+    on_landing: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -908,6 +909,7 @@ def finish_cast_and_reel(
                 reel_timeout=reel_timeout,
                 allow_background=False,
                 red_line_bounds=policy.red_line_bounds,
+                on_landing=policy.on_landing,
                 dismiss_blocking_popup=dismiss_overlay,
                 check_network_disconnect=make_reel_network_checker(
                     runtime,

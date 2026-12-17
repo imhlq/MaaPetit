@@ -8,8 +8,9 @@ import pytest
 @pytest.fixture
 def trials():
     root = Path(__file__).resolve().parents[1]
-    if not (root.parent / "tools/island_paths.py").is_file():
-        pytest.skip("需要配套雷达工作区")
+    from maapetit.radar_client import available
+    if not available():
+        pytest.skip("需要独立安装 PetitRadar")
     return runpy.run_path(str(root / "scripts/memory-nav-trials.py"))
 
 

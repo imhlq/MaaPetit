@@ -316,8 +316,8 @@ export function PublishDialog({ channel, onClose, onPublished, openCenter }: { o
           <IdentitySwitcher profiles={savedProfiles} defaultId={defaultProfileId} value={identity} onSelect={setIdentity} disabled={busy} />
           <IdentityFields value={identity} onChange={setIdentity} />
         </>}
-        {isTauri() && openCenter && ['shop', 'vegetable_price'].includes(channel) &&
-          <button type="button" className={buttonClass} onClick={openCenter}>同步本星菜价和店内商品 · 保留手动草稿</button>}
+        {isTauri() && openCenter && ['shop', 'vegetable_price', 'consignment'].includes(channel) &&
+          <button type="button" className={buttonClass} onClick={openCenter}>{channel === 'consignment' ? '读取本星寄售架' : '同步本星菜价、店内商品和寄售'} · 保留手动草稿</button>}
         {channel === 'shop' && <Field label={t('aggregator.batchNames')}><textarea className={`${inputClass} min-h-36`} value={names} onChange={e => {
           setNames(e.target.value);
           if (!e.target.value.trim()) { setShopWindow(undefined); }

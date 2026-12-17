@@ -2739,6 +2739,27 @@ class TestReelLoopOptimalStrategy(unittest.TestCase):
         downs2 = [ts for ts, kind in adapter2.events if kind == "down"]
         self.assertEqual(len(downs2), 1, f"must exit inside flush without re-holding on idle: {adapter2.events}")
 
+    def test_landing_toast_prevents_heartbeat_recast_until_hud_returns(self) -> None:
+        from unittest.mock import patch
+        adapter = self._FakeClockAdapter()
+        stages = []
+        def advance(sec: float) -> bool:
+            adapter.now += sec
+            return True
+        vision = SimpleNamespace(tool_tab_ready=True, rod_action_ready=False,
+                                 is_tool_visible=lambda _: adapter.now >= 3.5,
+                                 detect_red_line=lambda _f, region=None: None)
+        with patch.object(fv_mod, "score_catch_toast_frame", lambda _: float(1.5 <= adapter.now <= 2.35)):
+            result = fv_mod.run_reel_loop(
+                adapter, vision, capture_frame=lambda: np.zeros((4,4,3), dtype=np.uint8),
+                sleep_fn=advance, is_stopped=lambda:False, now_fn=lambda:adapter.now,
+                hdr_guard=True, reel_timeout=6.,
+                on_landing=lambda event:stages.append((event,adapter.now)))
+        self.assertEqual(result.outcome,"caught")
+        self.assertEqual([name for name,_ in stages],["gain"])
+        self.assertGreaterEqual(adapter.now,3.5)
+        self.assertFalse(any(t >= stages[0][1] and k=="down" for t,k in adapter.events))
+
     def test_accidental_aim_reticle_aborts_reel_loop_immediately(self) -> None:
         """If a cast-aiming reticle appears while holding LMB in run_reel_loop, abort immediately."""
         adapter = self._FakeClockAdapter()

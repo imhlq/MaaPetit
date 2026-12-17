@@ -1827,6 +1827,10 @@ export default {
         shortLabel: '채집 통계',
         hint: '획득 알림과 반짝임 대화를 감지해 낚시·갯벌 채집·곤충 채집 기록을 자동 집계합니다',
       },
+      AssistRadarBroadcast: {
+        label: '레이더 방송',
+        hint: '상주 도우미가 실행되는 동안 설정된 실시간 페이지에 플레이어와 생물 위치를 표시합니다.',
+      },
       AssistRhythm: {
         label: '자동 리듬 챌린지',
         shortLabel: '리듬',

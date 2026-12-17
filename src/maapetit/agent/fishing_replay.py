@@ -2,6 +2,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from importlib import import_module
 import logging
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ from uuid import uuid4
 
 import cv2
 import numpy as np
+
+from maapetit.agent.img_types import Frame
 
 from maapetit.agent.diagnostics import diagnostic_image
 from maapetit.agent.fish_rarity import lookup_species_rarity, resolve_fish_rarity
@@ -39,7 +42,7 @@ def replay_caption(name, observed_rarity, radiant, mode, caught_at, duration):
 
 
 def encode_replay_mp4(source: Path, destination: Path) -> None:
-    from imageio_ffmpeg import get_ffmpeg_exe
+    get_ffmpeg_exe = import_module("imageio_ffmpeg").get_ffmpeg_exe
 
     subprocess.run(
         [get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
@@ -55,7 +58,7 @@ def _write_clip(path: Path, frames: tuple[tuple[float, bytes], ...], caption: st
     encoded = temporary.with_suffix(".mp4")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        writer = cv2.VideoWriter(str(temporary), cv2.VideoWriter_fourcc(*"MJPG"), _FPS, _SIZE)
+        writer = cv2.VideoWriter(str(temporary), cv2.VideoWriter.fourcc(*"MJPG"), _FPS, _SIZE)
         try:
             if not writer.isOpened():
                 raise OSError("Cannot open fishing replay video writer")
@@ -71,7 +74,8 @@ def _write_clip(path: Path, frames: tuple[tuple[float, bytes], ...], caption: st
                     writer.write(previous)
                     index += 1
                 previous = frame
-            writer.write(previous)
+            if previous is not None:
+                writer.write(previous)
         finally:
             writer.release()
         try:
@@ -104,7 +108,7 @@ class FishingReplay:
         self._last_write = None
         self._send_telegram = send_telegram
 
-    def start(self, frame: np.ndarray, hwnd: int | None = None) -> None:
+    def start(self, frame: Frame, hwnd: int | None = None) -> None:
         with self._lock:
             self.frames.clear()
             self.next_sample = 0.0
@@ -113,18 +117,18 @@ class FishingReplay:
         if hwnd and not self._native_attempted:
             self._native_attempted = True
             try:
-                from windows_capture import WindowsCapture
+                WindowsCapture = import_module("windows_capture").WindowsCapture
 
                 capture = WindowsCapture(window_hwnd=hwnd, cursor_capture=False, draw_border=False)
 
-                @capture.event
                 def on_frame_arrived(frame, _control):
                     self.capture(frame.frame_buffer[:, :, :3], independent=True)
 
-                @capture.event
                 def on_closed():
                     pass
 
+                capture.event(on_frame_arrived)
+                capture.event(on_closed)
                 self._native = capture.start_free_threaded()
             except (ImportError, OSError, RuntimeError, TypeError) as exc:
                 _LOG.info("Independent fishing capture unavailable (%s)", type(exc).__name__)
@@ -141,7 +145,7 @@ class FishingReplay:
             finally:
                 self._native = None
 
-    def capture(self, frame: np.ndarray, *, independent: bool = False) -> None:
+    def capture(self, frame: Frame, *, independent: bool = False) -> None:
         if not self.active:
             return
         if not independent and self._native is not None and not self._native.is_finished():
@@ -149,7 +153,7 @@ class FishingReplay:
         with self._lock:
             self._capture_sample(frame, _FPS if independent else _FALLBACK_FPS)
 
-    def _capture_sample(self, frame: np.ndarray, fps: int) -> None:
+    def _capture_sample(self, frame: Frame, fps: int) -> None:
         now = time.monotonic()
         if not self.active or now < self.next_sample:
             return
@@ -205,7 +209,7 @@ class FishingReplay:
             self._last_write.add_done_callback(lambda _: callback())
 
 
-def start_catch_replay(runtime, frame: np.ndarray) -> None:
+def start_catch_replay(runtime, frame: Frame) -> None:
     replay = getattr(runtime, "fishing_replay", None)
     if replay is not None:
         info = getattr(getattr(runtime, "controller", None), "info", None)

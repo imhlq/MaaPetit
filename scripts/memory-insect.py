@@ -78,19 +78,30 @@ class Net:
         if frame is None:
             raise ValueError(f"无法确认{self.label}，停止")
 
-    def swing(self, nav, evidence=None, *, seen=None, prompt_frame=None, track=None):
+    def swing(self, nav, evidence=None, *, seen=None, prompt_frame=None, track=None,
+              prompt_hit=None, captured_at=None, timing=None):
         from maapetit.agent.fishing_vision import score_catch_toast_frame
         _, check, release, _ = nav.controls()
         rt = nav.runtime
         release()
         check()
         frame = rt.capture() if prompt_frame is None else prompt_frame
-        hit = self.prompt.detect(frame)
+        hit = prompt_hit if prompt_frame is not None and captured_at is not None else self.prompt.detect(frame)
         if not hit or not self.match(frame, "tab") or score_catch_toast_frame(frame):
             return None
         check()
         if seen is not None and not 0 <= time.time_ns()//1000000-seen <= 400:
             return None
+        if captured_at is not None and not 0 <= time.perf_counter()-captured_at <= .105:
+            return None
+        fiddler = track is not None and track["model"].startswith("43095_Cre_")
+        if fiddler and not crab_contact_ready(nav,track,time.time_ns()//1000000):
+            if timing:
+                timing.age("contact_rejected_age",track["seen"])
+            return None
+        if timing and seen is not None:
+            timing.age("strike_age", seen)
+        pressed = time.perf_counter()
         if not rt.hold_key("primary_action", .07):
             raise ValueError("捕捉输入失败")
         best = 0.
@@ -102,7 +113,12 @@ class Net:
         departed = False
         action_hidden = False
         while time.monotonic()-started < 4.5:
-            rt._foreground_input().wait(.075)
+            cycle = time.perf_counter()
+            # The focused feed paces reads at 30 Hz. Fit image work inside
+            # that interval until the tool recovers or the reward appears.
+            fast = fiddler and not best and not empty and cycle-pressed < 1.0
+            if not fast:
+                rt._foreground_input().wait(.075)
             check()
             frame = rt.capture()
             # Banner is anchored to the vertical centre of the viewport.
@@ -115,6 +131,8 @@ class Net:
             if evidence:
                 samples.append(crop.copy())
             if score > best:
+                if timing and not best:
+                    timing.record("first_reward",pressed)
                 best = score
                 if evidence:
                     cv2.imwrite(str(evidence / "gain.png"), crop)
@@ -127,18 +145,30 @@ class Net:
                 # leave the feedback loop immediately if it is still escaping.
                 now = time.monotonic()
                 ready = self.match(frame,"tab")
+                if timing and not ready and not action_hidden:
+                    timing.record("tool_hidden",pressed)
+                if timing and ready and action_hidden and "tool_return" not in timing.values:
+                    timing.record("tool_return",pressed)
                 action_hidden |= not ready
-                if now>=next_read or (ready and action_hidden):
-                    nav.target_time = -math.inf
-                    nav.sample()
-                    next_read = now+(.08 if track["model"].startswith("43095_Cre_") else .16)
-                    departed = escaped_track(nav.latest,track,time.time_ns()//1000000)
+                if fast or now>=next_read or (ready and action_hidden):
+                    if fiddler:
+                        focused_sample(nav,track["key"])
+                    else:
+                        nav.target_time = -math.inf
+                        nav.sample()
+                    next_read = now+(.08 if fiddler else .16)
+                    clock = pursuit_clock(nav.latest,(track["key"],track["model"])) if fiddler else time.time_ns()//1000000
+                    departed = escaped_track(nav.latest,track,clock)
+                    if timing:
+                        timing.record("feedback_cycle",cycle)
                     if getattr(nav,"crab_history",None) is not None:
                         for o in nav.latest.get("wildlife") or ():
                             if (o["key"],o["model"])==(track["key"],track["model"]):
                                 remember_crab(nav.crab_history,o)
                                 break
                 if ready and departed and (action_hidden or now-started>=.55):
+                    if timing:
+                        timing.record("resume_after_input",pressed)
                     return dict(swing=True,prompt=round(hit.icon_score,3),caught=None,
                                 result="escaped",feedback_seconds=round(time.monotonic()-started,3))
             if (len(names) >= 2 and time.monotonic()-started > 1.25
@@ -244,7 +274,11 @@ class NetNavigator(mission["FieldNavigator"]):
         watching_crab = self.watch and self.watch[1][1].startswith("43095_Cre_")
         if watching_crab and distance(self.last_pos,self.watch[2])<9:
             self.target_time = -math.inf
-        p = super().sample()
+            self.focus_key = self.watch[1][0]
+        try:
+            p = super().sample()
+        finally:
+            self.focus_key = None
         if watching_crab and self.crab_history is not None:
             for o in self.latest.get("wildlife") or ():
                 if (o["key"],o["model"])==self.watch[1]:
@@ -334,15 +368,53 @@ def pursuit_clock(tick,lock):
     return now
 
 
-def pursuit_sample(nav,feed,fast):
+def crab_contact_ready(nav,track,now_ms):
+    """Reproject at key-down after braking and verifying the prompt."""
+    history = nav.crab_history
+    if not history or history[-1] != track or not 0 <= now_ms-track["seen"] <= 105:
+        return False
+    p = nav.last_pos
+    _,contact,stable = insect.crab_aim(history,p,now_ms)
+    goal = contact or track["xyz"]
+    return stable and distance(p,goal)<=1.34 and field_actions.facing(nav,p,goal,24)
+
+
+def focused_sample(nav,key):
+    nav.target_time = -math.inf
+    nav.focus_key = key
+    try:
+        return nav.sample()
+    finally:
+        nav.focus_key = None
+
+
+def pursuit_sample(nav,feed,fast,lock=None):
     if isinstance(feed,Radar):
         # Read the target and avatar from the same request, never a cached
         # target from before the last controller tick.
-        if fast:
-            nav.target_time = -math.inf
-        pos = nav.sample()
+        pos = focused_sample(nav,lock[0] if lock else None) if fast else nav.sample()
         return nav.latest,pos
     return next(feed,{}),nav.sample()
+
+
+class PursuitTiming:
+    """Per-attempt timings. A radar request includes any wait for its sampling slot."""
+    def __init__(self):
+        self.values = {}
+
+    def record(self, name, start):
+        self.values.setdefault(name, []).append((time.perf_counter()-start)*1000)
+
+    def age(self, name, seen):
+        self.values.setdefault(name, []).append(max(0, time.time_ns()/1e6-seen))
+
+    def summary(self):
+        result = {}
+        for name, samples in self.values.items():
+            ordered = sorted(samples)
+            result[name] = dict(count=len(samples), p50=round(ordered[(len(samples)-1)//2],3),
+                                p95=round(ordered[math.ceil(.95*len(samples))-1],3), maximum=round(ordered[-1],3))
+        return result
 
 
 def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
@@ -351,7 +423,12 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
     from maapetit.agent.navigation.memory_motion import Pace
     drive, check, release, toggle = nav.controls()
     rt = nav.runtime
-    mouse = MouseHeading(nav.turn, lambda: nav.yaw, nav.mouse_gain, lambda: nav.camera_yaw)
+    metrics = PursuitTiming()
+    def turn(dx):
+        t = time.perf_counter()
+        nav.turn(dx)
+        metrics.record("mouse_input",t)
+    mouse = MouseHeading(turn, lambda: nav.yaw, nav.mouse_gain, lambda: nav.camera_yaw)
     history = []
     shore = getattr(tool,"shore",False)
     fiddler = bool(shore and lock and lock[1].startswith("43095_Cre_"))
@@ -381,11 +458,12 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
     closest = math.inf
     waiting = None
     aligned = None
+    last_gap = math.inf
 
     def finish(reason):
         timing = (dict(samples=len(ages),mean_age_ms=round(sum(ages)/len(ages),1),
                        max_age_ms=max(ages)) if ages else {})
-        return dict(result=reason, detours=traces, cover=cover, deferred=deferred, **timing,
+        return dict(result=reason, detours=traces, cover=cover, deferred=deferred, latency_ms=metrics.summary(), **timing,
                     face_pulses=face_pulses, wait_seconds=round(waited,2),
                     sprints=sum(k=="sprint" for k,_ in pace.events) if pace else 0, walked=round(moved,2), runs=runs, turns=turns, trims=trims,
                     closest=round(closest,2) if math.isfinite(closest) else None)
@@ -405,9 +483,21 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
             check()
             if getattr(nav,"priority",None) and nav.priority():
                 raise mission["PriorityTarget"]
-            # Capture first so image transfer does not age the position used to steer.
-            frame = rt.capture() if fiddler else None
-            tick,p = pursuit_sample(nav,feed,fiddler)
+            # Fit image work inside the radar interval. Keep the last position
+            # read as close as possible to the steering / strike decision.
+            captured_at = time.perf_counter()
+            frame = rt.capture()
+            metrics.record("capture", captured_at)
+            vision = time.perf_counter()
+            equipped = tool.match(frame, "tab")
+            early = equipped and last_gap < 1.8
+            hit = tool.prompt.detect(frame) if early else None
+            metrics.record("vision", vision)
+            check()
+            sampled = time.perf_counter()
+            tick,p = pursuit_sample(nav,feed,fiddler,lock)
+            metrics.record("radar_slot", sampled)
+            deciding = time.perf_counter()
             if "xyz" not in tick:
                 raise ValueError("生物雷达已中断")
             step = distance(p,last)
@@ -442,14 +532,15 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
             missing = None
             obj = options[0]
             lock = obj["key"],obj["model"]
+            if not fiddler and shore and obj["model"].startswith("43095_Cre_"):
+                fiddler = True
+                nav.crab_history = history
             if fiddler:
                 remember_crab(history,obj)
             elif not history or history[-1]["seen"] != obj["seen"]:
                 history = history[-2:]+[obj]
             check()
-            if not fiddler:
-                frame = rt.capture()
-            if not tool.match(frame, "tab"):
+            if not equipped:
                 brake()
                 if time.monotonic()<reveal_until:
                     rt._foreground_input().wait(.06)
@@ -464,7 +555,12 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
                 continue
             # A nearby insect can light the same prompt as the locked one.
             actual_gap = distance(p,obj["xyz"])
+            last_gap = actual_gap
             closest = min(closest,actual_gap)
+            if actual_gap <= 1.4 and not early:
+                vision = time.perf_counter()
+                hit = tool.prompt.detect(frame)
+                metrics.record("late_prompt", vision)
             now_ms = time.time_ns()//1000000
             stable = True
             if fiddler:
@@ -476,7 +572,9 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
             if closing and actual_gap<2.4:
                 goal = closing
             gap = distance(p,goal)
-            prompt = actual_gap<=1.4 and tool.prompt.detect(frame)
+            prompt = hit if actual_gap<=1.4 else None
+            metrics.record("decision", deciding)
+            metrics.age("decision_age", obj["seen"])
             agile = shore and (closing is not None or time.monotonic()<fast_until
                                or obj["model"].startswith("43095_Cre_"))
             if prompt and agile and now_ms-obj["seen"]>105:
@@ -502,8 +600,9 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
                 prompt = None
             if prompt:
                 brake()
-                result = (tool.swing(nav,evidence,seen=obj["seen"],prompt_frame=frame,track=obj)
-                          if shore else tool.swing(nav,evidence,seen=obj["seen"]))
+                result = tool.swing(nav,evidence,seen=obj["seen"],prompt_frame=frame,
+                                    track=obj if shore else None,prompt_hit=prompt,
+                                    captured_at=captured_at,timing=metrics)
                 if result:
                     return {**finish("swing"), "swing_gap":round(actual_gap,2),
                             "closing_gap":round(gap,2) if closing else None, **result}
@@ -511,9 +610,10 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
             now = time.monotonic()
             if not mouse.sync_camera(now) or mouse.angle is None:
                 brake()
-                camera_missing = camera_missing or now
-                if not shore or now-camera_missing>1.2:
-                    raise ValueError("相机朝向不可用")
+                if camera_missing is None:
+                    camera_missing = now
+                if now-camera_missing>1.2:
+                    return finish("camera_unavailable")
                 rt._foreground_input().wait(.06)
                 continue
             camera_missing = None
@@ -571,7 +671,9 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
                     return finish("no_prompt")
                 continue
             aligned = None
-            if abs(error) > (3 if gap > 2 else 5) and now-mouse.last_turn >= .08:
+            turn_interval = .03 if fiddler and mouse.confirmed else .08
+            if abs(error) > (3 if gap > 2 else 5) and now-mouse.last_turn >= turn_interval:
+                metrics.age("turn_age",obj["seen"])
                 mouse.steer(angle,now,False)
                 turns += 1
             if mode == "turn":
@@ -631,6 +733,7 @@ def observe(nav, feed, tool, models, evidence, min_distance=0., *, lock=None):
             check()
             if mode == "walk":
                 if not walking:
+                    metrics.age("walk_age",obj["seen"])
                     drive(["forward"],None)
                     walking = True
                     runs += 1
@@ -726,9 +829,10 @@ def refresh_position(nav, feed, identity):
     tick = nav.latest if isinstance(feed,Radar) else next(feed)
     nav.feed = api["iter_live"](tracking=True, working=lambda: nav.working or "motion", targets=lambda:nav.target_mode())
     scan = next(nav.feed)
+    nav.focus_supported = scan.get("focusSupported", False)
     check()
-    if (not identity.get("landmarkId") or not tick.get("xyz")
-            or scan["island"].get("landmarkId") != identity["landmarkId"]
+    if (not identity.get("sceneKey") or not tick.get("xyz")
+            or scan["island"].get("sceneKey") != identity["sceneKey"]
             or distance(scan["scene"]["avatarXYZ"], tick["xyz"]) > .8):
         raise ValueError("无法确认是同一地图，停止")
     nav.travel = None
@@ -736,6 +840,25 @@ def refresh_position(nav, feed, identity):
     nav.target_time = -math.inf
     api["verify_surface"](nav,scan)
     nav.sample()
+
+
+def camera_ready(nav, check):
+    """After a tool change, require two fresh camera readings before picking a target."""
+    start = time.monotonic()
+    valid = missing = 0
+    while time.monotonic() - start < 2:
+        check()
+        nav.target_time = -math.inf
+        nav.sample()
+        if nav.camera_yaw is None or not math.isfinite(nav.camera_yaw):
+            valid = 0
+            missing += 1
+        else:
+            valid += 1
+            if valid == 2:
+                break
+        nav.runtime._foreground_input().wait(.06)
+    return valid == 2, missing, round(time.monotonic() - start, 3)
 
 
 def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=None):
@@ -757,10 +880,12 @@ def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=No
             print(line,file=out)
         print(line,flush=True)
         return row
+    report = getattr(nav, "report", None)
     nav.report = log
     if not tool.match(nav.runtime.capture(),"tab"):
         tool.dismiss_first(nav)
     tool.equip(nav)
+    switched = True
     log(start=True)
     while len(attempted) < args.limit:
         i = len(attempted)
@@ -771,6 +896,7 @@ def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=No
         if getattr(tool,"restore_after_star",False):
             tool.equip(nav)
             tool.restore_after_star = False
+            switched = True
         if not tool.match(nav.runtime.capture(),"tab"):
             if not tool.dismiss_first(nav):
                 yield attempted,log(stop="unexpected_screen")
@@ -780,14 +906,27 @@ def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=No
         if energy != "ready":
             yield attempted,log(stop=energy)
             break
+        if switched and getattr(args,"mixed",False) and isinstance(feed, Radar):
+            ready, missing, elapsed = camera_ready(nav, check)
+            if report:
+                report(camera="ready" if ready else "missing", missing=missing, seconds=elapsed)
+            if not ready:
+                yield attempted,log(paused=True, result="camera_unavailable")
+                continue
+            switched = False
+        order = getattr(nav, "capture_order", None) if only is None else None
+        if order:
+            mission["capture_order"].sample(nav)
         tick = next(feed)
         if "xyz" not in tick:
             raise ValueError("生物雷达已中断")
         if only is not None:
             tick = dict(tick,wildlife=[o for o in tick.get("wildlife") or [] if o["key"] == only])
-        obj = insect.choose(tick,names,attempted,time.time_ns()//1000000,args.min_distance)
+        obj = insect.choose(tick,names,attempted,time.time_ns()//1000000,args.min_distance,order=order)
         if obj is None:
             yield attempted,log(stop="net_empty")
+            if getattr(args,"mixed",False):
+                continue
             break
         lock = obj["key"],obj["model"]
         attempted.add(lock)
@@ -809,6 +948,14 @@ def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=No
                 result = observe(nav,feed,tool,names,evidence,lock=lock)
             release()
             first = result["result"]
+            if first == "camera_unavailable" and getattr(args,"mixed",False):
+                # No swing was made. Keep the target eligible and preserve the miss budget.
+                if report:
+                    report(camera="pursuit_lost")
+                attempted.discard(lock)
+                switched = True
+                yield attempted,log(paused=True, result=first)
+                continue
             first_seconds = round(time.monotonic()-segment,2)
             shore = getattr(tool,"shore",False)
             # A confirmed escape has already passed the HUD, stamina and live-track
@@ -849,7 +996,7 @@ def tour(nav, feed, tool, names, args, folder, items_by_id, identity, *, only=No
 
 
 def catalog(kind="insect"):
-    tables = json.loads((api["LOCAL"]/"tree-catalog.json").read_text(encoding="utf-8-sig"))["tables"]
+    tables = api["sdk_api"].client.catalog()["tables"]
     items = {row["id"]:row.get("name") for row in tables["items"]["rows"]}
     return target_catalog(tables,items,kind)
 
@@ -941,6 +1088,8 @@ class DesktopNet:
         self.done = self.skipped = self.meals = self.seconds = 0
         self.last = ""
         self.items,self.names,self.species = catalog(kind)
+        self.map_order = None if kind == "star" else mission["capture_order"].map_order(nav)
+        self.counts = None
 
     def close(self):
         if self.steps is not None:
@@ -954,17 +1103,35 @@ class DesktopNet:
         self.nav.allow_food = False
         self.nav.watch = None
 
+    def refresh_points(self, attempted):
+        assert self.radar is not None
+        if self.map_order:
+            mission["capture_order"].sample(self.nav, order=self.map_order)
+            tick = self.nav.latest
+        else:
+            tick = next(self.radar)
+        self.update(tick, attempted)
+
     def update(self, tick, attempted):
         if not tick.get("xyz"):
             raise ValueError("生物雷达已中断，请刷新地图")
         self.pos = tick["xyz"]
         now = time.time_ns()//1000000
-        self.points = [dict(kind=self.kind, id=i, xyz=o["xyz"])
-                       for i,o in enumerate(tick.get("wildlife") or [])
-                       if o.get("model") in self.names and (o["key"],o["model"]) not in attempted
-                       and 0 <= now-o["seen"] < 50000]
+        rows = [(i,o) for i,o in enumerate(tick.get("wildlife") or [])
+                if o.get("model") in self.names and (o["key"],o["model"]) not in attempted
+                and 0 <= now-o["seen"] < 50000]
+        self.limit = self.done + self.skipped + len(rows)
+        self.rows = [o for _,o in rows]
+        self.points = [dict(kind=self.kind, id=i, xyz=o["xyz"]) for i,o in rows]
+        if self.map_order:
+            self.counts = self.map_order.counts(o for _,o in rows)
 
-    def start(self, execute):
+    def from_tick(self, tick):
+        self.update(tick, self.attempted)
+
+    def start(self, execute, *, tick=None):
+        self.attempted = set()
+        self.mixed = tick is not None
         self.nav.bugs = self.kind in ("insect","shore")
         if self.kind == "star":
             day = daily_stars(self.nav)
@@ -976,13 +1143,17 @@ class DesktopNet:
             self.nav.stars = True
         self.nav.target_time = -math.inf
         self.radar = Radar(self.nav)
-        self.update(next(self.radar),set())
-        self.limit = min(30,len(self.points))
-        if not execute or not self.limit:
+        if tick is None:
+            self.refresh_points(set())
+        else:
+            self.from_tick(tick)
+        # Mixed runs can receive the first target on a later shared tick.
+        # tour() is a generator: no input is sent until this kind is selected.
+        if not execute or (not self.limit and not self.mixed):
             return False
         tool = self.tool = Net(shore=self.kind=="shore")
         tool.reader = insect.GainReader(ROOT/"resource/model/ocr",self.species)
-        args = argparse.Namespace(limit=self.limit,seconds=600,food_limit=2 if self.nav.allow_food else 0,
+        args = self.args = argparse.Namespace(mixed=self.mixed,limit=math.inf,seconds=math.inf,food_limit=math.inf if self.nav.allow_food else 0,
                                   min_distance=0.,evidence=False)
         self.steps = tour(self.nav,self.radar,tool,self.names,args,None,self.items,self.nav.island)
         return True
@@ -991,12 +1162,17 @@ class DesktopNet:
         assert self.steps is not None and self.radar is not None
         try:
             attempted,row = next(self.steps)
+            self.attempted = attempted
         finally:
             if getattr(self.nav,"inputs",None):
                 self.nav.inputs[2]()
         self.meals,self.seconds = row["food_used"],round(row["elapsed"])
         if row.get("paused"):
-            self.update(next(self.radar),attempted)
+            if row.get("result") == "camera_unavailable":
+                self.pos = self.nav.last_pos
+                self.last = "等待相机朝向恢复，已保留目标"
+                return True, "camera_unavailable"
+            self.refresh_points(attempted)
             return True,None
         if "stop" in row:
             if row["stop"] == "net_empty" and self.kind in ("star","shore"):
@@ -1009,16 +1185,20 @@ class DesktopNet:
             result = "caught"
             row["target"] = row["caught"]
         self.done += int(result == "caught")
+        if result == "caught" and self.kind in ("shore", "insect") and getattr(self.nav, "broadcast", None):
+            self.nav.broadcast.caught(self.kind, row.get("caught"))
         self.skipped += int(result != "caught")
         labels = {"escaped":"出夹后目标逃离","hidden_timeout":"定点等待后仍无提示","caught":"已捕获","unconfirmed":"捕捉未确认","lost":"丢失","no_prompt":"没有捕捉提示",
                   "blocked":"受阻","no_stance":"无可达站位","no_route":"无路线","timeout":"超时",
+                  "camera_unavailable":"未恢复相机朝向，跳过当前目标",
                   "no_stamina":"体力不足","position_lost":"定位中断","stuck":"卡住","pursuit_limit":"超出追踪范围"}
         self.last = row["target"] + " · " + ("捕获了"+row["caught"] if result == "other_insect"
                                          else labels.get(result,"未捕获"))
-        self.update(next(self.radar),attempted)
+        if not self.mixed:
+            self.refresh_points(attempted)
         if self.kind == "star" and self.nav.daily_stars.caught >= self.nav.daily_stars.limit:
             self.points = []
-        return bool(self.points and len(attempted)<self.limit),None
+        return bool(self.points),None
 
 
 class StarWatch:
@@ -1101,6 +1281,8 @@ class StarWatch:
                 self.tool.reader = insect.GainReader(ROOT/"resource/model/ocr",self.species)
             args = argparse.Namespace(limit=1,seconds=90,food_limit=0,min_distance=0.,evidence=False)
             current = getattr(flow,"net",None)
+            if getattr(flow,"mixed",None) is not None:
+                flow.mixed.invalidate_tool()
             if current is not None and current.kind=="shore":
                 current.tool.restore_after_star = True
             # Bind to the advertised track even if another star moves closer.

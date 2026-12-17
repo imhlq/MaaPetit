@@ -2268,6 +2268,10 @@ class _ReelToastBuffer:
     def detected(self) -> bool:
         return bool(self._scored)
 
+    def landing(self, now: float) -> bool:
+        # Require two distinct samples of the gain toast in the current animation.
+        return len(self._scored) >= 2 and now - self._scored[-2][0] < .45
+
     def observe(self, img: Frame, ts: float) -> None:
         if (ts - self._reel_start) < 0.35:
             return
@@ -2328,6 +2332,7 @@ def run_reel_loop(
     hdr_guard: bool | None = None,
     heartbeat_hold_s: float = HDR_HEARTBEAT_HOLD_S,
     heartbeat_release_s: float = HDR_HEARTBEAT_RELEASE_S,
+    on_landing: Callable[[str], None] | None = None,
     dismiss_blocking_popup: Callable[[Frame], bool] | None = None,
     check_network_disconnect: Callable[[Frame], ReelNetworkStatus | None] | None = None,
 ) -> ReelResult:
@@ -2384,6 +2389,15 @@ def run_reel_loop(
     # (~1.7–2.1s *before* idle `Tab` returns, lasting ~0.85–0.95s).
     toast_buf = _ReelToastBuffer(reel_start)
     _observe_toast = toast_buf.observe
+    landed = False
+
+    def _landing(now: float) -> bool:
+        nonlocal landed
+        if not landed and on_landing and toast_buf.landing(now):
+            landed = True
+            _hold(False)
+            on_landing("gain")
+        return landed
 
     def _detect_red(
         img: Frame,
@@ -2491,6 +2505,10 @@ def run_reel_loop(
             if hud_checkable and (now_fn() - reel_start) >= 0.80 and _is_idle_hud(vision, chk):
                 outcome = "caught"
                 return False
+        # The tool badge returns later than the gain toast. A heartbeat
+        # re-press during that interval can start aiming the next cast.
+        if _landing(now_fn()):
+            return True
         if not _can_drive() or not _hold(True):
             outcome = "focus_lost"
             return False
@@ -2578,6 +2596,13 @@ def run_reel_loop(
                         break
                 else:
                     tab_visible_streak = 0
+
+            if _landing(now):
+                # Keep checking stop, dialogue and the idle HUD without another press.
+                if sleep_fn(.06) is False:
+                    outcome = "stopped"
+                    break
+                continue
 
             # Priority 2.5: Blocking social/guide modal occluding the water during reeling.
             # Note: the game hides both the idle Tab badge and active cast-rod icon during
@@ -2725,6 +2750,8 @@ def run_reel_loop(
                         # -> release and exit immediately instead of looping cast/retract.
                         if detect_reticle is not None and detect_reticle(frame) is not None:
                             _hold(False)
+                            if on_landing:
+                                on_landing("reaim")
                             outcome = "caught"
                             break
                         _emit_reel_hud(
@@ -3594,6 +3621,7 @@ def ensure_fishing_rod_equipped(
     *,
     frame: Frame | None = None,
     max_attempts: int = 3,
+    allow_slot_click: bool = True,
 ) -> bool:
     """Auto-switch to the fishing rod via the tool wheel if another tool is equipped.
 
@@ -3724,7 +3752,7 @@ def ensure_fishing_rod_equipped(
         after_frame = runtime.capture()
 
         # Fallback if tool-ring acts as a toggle wheel (still open after release): click the rod slot directly.
-        if _wheel_open(after_frame):
+        if allow_slot_click and _wheel_open(after_frame):
             runtime.click(int(slot_xy[0]), int(slot_xy[1]), post_delay=0.42)
             after_frame = runtime.capture()
             if _wheel_open(after_frame):

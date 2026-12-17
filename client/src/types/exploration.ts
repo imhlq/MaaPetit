@@ -67,6 +67,13 @@ export const explorationFeatures = [
     defaultValue: true,
   },
   {
+    key: 'AssistRadarBroadcast',
+    category: 'activity' as ExplorationCategory,
+    label: '雷达播报',
+    description: '向已配置的网页播报人物位置和雷达生物，断开后保留最近地图快照。',
+    defaultValue: false,
+  },
+  {
     key: 'AssistRhythm',
     category: 'activity' as ExplorationCategory,
     label: '自动节奏挑战',

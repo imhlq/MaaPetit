@@ -36,8 +36,15 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
     writeFileSync(path.join(tmpRoot, 'docs', 'script.ts'), 'export {}');
     writeFileSync(path.join(tmpRoot, 'secret', 'config.json'), '{"token":"fixture"}');
     writeFileSync(path.join(outsideRoot, 'outside.json'), '{"outside":true}');
-    symlinkSync(path.join(tmpRoot, 'secret', 'config.json'), path.join(tmpRoot, 'tasks', 'link-secret.json'));
-    symlinkSync(path.join(outsideRoot, 'outside.json'), path.join(tmpRoot, 'tasks', 'link-outside.json'));
+    // Directory junctions exercise realpath containment without requiring
+    // administrator privileges or Developer Mode on Windows.
+    const mode = process.platform === 'win32' ? 'junction' : 'dir';
+    symlinkSync(path.join(tmpRoot, 'secret'), path.join(tmpRoot, 'tasks', 'link-secret'), mode);
+    symlinkSync(outsideRoot, path.join(tmpRoot, 'tasks', 'link-outside'), mode);
+    if (process.platform !== 'win32') {
+      symlinkSync(path.join(tmpRoot, 'secret', 'config.json'), path.join(tmpRoot, 'tasks', 'link-secret.json'));
+      symlinkSync(path.join(outsideRoot, 'outside.json'), path.join(tmpRoot, 'tasks', 'link-outside.json'));
+    }
   });
 
   afterAll(() => {
@@ -66,8 +73,12 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
     expect(await resolveDevProjectFile(tmpRoot, '/interface.json.bak')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/tasks/%2e%2e/secret/config.json')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/tasks/../secret/config.json')).toBeNull();
-    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-secret.json')).toBeNull();
-    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-outside.json')).toBeNull();
+    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-secret/config.json')).toBeNull();
+    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-outside/outside.json')).toBeNull();
+    if (process.platform !== 'win32') {
+      expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-secret.json')).toBeNull();
+      expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-outside.json')).toBeNull();
+    }
     expect(await resolveDevProjectFile(tmpRoot, '/secret/config.json')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/docs/script.ts')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/%E0%A4%A')).toBeNull();

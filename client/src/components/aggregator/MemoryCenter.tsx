@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { aggregatorMutate, getAggregatorClientToken, getAggregatorIdentity, getAggregatorIdentityStore, setAggregatorOwnerToken } from '@/services/aggregatorService';
 import { readPublication, readMarket, readIndoorShop, type Publication } from '@/services/petitMemory';
 import { useAccountStateStore } from '@/stores/accountStateStore';
+import { useRadar } from '@/stores/radarStore';
 import { syncCollection } from '@/stores/collectionStore';
 import { AggregatorDialog, buttonClass, primaryClass } from './AggregatorDialog';
 import { IdentityFields, IdentitySwitcher } from './AggregatorForms';
 import { extractOwnerEntriesFromMutationResponse, validateIdentityInput } from './aggregatorUtils';
-import { assertFresh, dispatch, labels, ledgerKey, lineId, phase, preview, quoteId, type Phase } from './memoryPublish';
+import { PidPreviewError } from './pidMarket';
+import { assertFresh, dispatch, labels, ledgerKey, lineId, phase, preview, quoteId, type Destination, type Phase } from './memoryPublish';
 
 const account = () => useAccountStateStore.getState();
 function binding() {
@@ -14,7 +16,8 @@ function binding() {
   return JSON.stringify([data?.account_key, data?.uid]);
 }
 const lock = 'maapetit.memory.publish';
-export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refresh: () => void }) {
+export function MemoryCenter({ onClose, refresh, salesOnly }: { salesOnly?: boolean; onClose: () => void; refresh: () => void }) {
+  const [target, setTarget] = useState<Destination>('sanha');
   const [identity, change] = useState(getAggregatorIdentity);
   const [{ profiles, defaultId }] = useState(getAggregatorIdentityStore);
   const [snapshot, setSnapshot] = useState<ReturnType<typeof preview> & { role: string; at: number; data: Publication }>();
@@ -26,6 +29,8 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
   const [error, setError] = useState('');
   const [review, setReview] = useState('');
   const started = useRef(false);
+  const mounted = useRef(false);
+  const connected = () => mounted.current && useRadar.getState().ready;
   const update = (key: string, state: Phase) => setStates(old => ({ ...old, [key]: state }));
   useEffect(() => {
     let current = true;
@@ -46,11 +51,13 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
     try {
       await account().refresh();
       const role = binding();
-      const data = await readPublication();
+      const incoming = await readPublication();
+      const data = salesOnly ? {consignment:incoming.consignment} : incoming;
       await account().refresh();
       if (binding() !== role) throw Error();
       const at = Date.now();
-      setSnapshot({ ...preview(data, at), data, role, at });
+      const view = preview(data, at, '', target);
+      setSnapshot({ ...view, data, role, at });
     } catch (cause) {
       const hints: Record<string,string> = {
         version: '游戏版本尚未适配', catalog: '游戏目录版本不一致，请更新读取器目录',
@@ -62,30 +69,33 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
     }
     finally { setBusy(''); }
   }
-  useEffect(() => { if (!started.current) { started.current = true; void sync(); } }, []);
+  useEffect(() => {
+    mounted.current = true;
+    if (!started.current) { started.current = true; void sync(); }
+    return () => { mounted.current = false; };
+  }, []);
   const rows = snapshot?.lines ?? [];
   const selected = rows.filter(r => !excluded.has(lineId(r)) && ['pending', 'failed'].includes(states[keys[lineId(r)]]));
   async function publish() {
-    if (!snapshot || !confirmed || !selected.length || busy) return;
+    if (!connected() || !snapshot || !confirmed || !selected.length || busy) return;
     setBusy('复核并发布…'); setError('');
     try {
       await navigator.locks.request(lock, async () => {
-        const valid = () => snapshot.role === binding() && !account().error &&
+        const valid = () => connected() && snapshot.role === binding() && !account().error &&
           (!identity.authorUid || !account().data?.uid || identity.authorUid === account().data?.uid);
         const verify = async (batch: typeof selected) => {
           await account().refresh();
           if (!valid()) return false;
-          // Recheck only the outgoing batch. A missing price cannot force
-          // rediscovery (and a new session) while submitting a valid shop.
-          const fresh = batch[0].endpoint === 'shop_items'
-            ? { shop: await readIndoorShop() } : { market: await readMarket() };
+          // Re-read only the outgoing section when the SDK has a dedicated query.
+          const fresh = batch[0].endpoint === 'consignment_items' ? await readPublication()
+            : batch[0].endpoint === 'shop_items' ? { shop: await readIndoorShop() } : { market: await readMarket() };
           const expected = (snapshot.data.market?.quotes.length
             ? quoteId(snapshot.data.market.quotes) : '');
-          const current = preview(fresh, Date.now(), expected);
+          const current = preview(fresh, Date.now(), expected, batch[0].site ?? 'sanha');
           assertFresh(batch, current.lines);
           return valid() && (!snapshot.verifiedHome || current.verifiedHome);
         };
-        await dispatch(selected, identity, getAggregatorClientToken(), verify, aggregatorMutate,
+        await dispatch(selected, identity, target === 'pid' ? '' : getAggregatorClientToken(), verify, aggregatorMutate,
           (endpoint, result) => {
             for (const entry of extractOwnerEntriesFromMutationResponse(result))
               setAggregatorOwnerToken(endpoint, entry.id, entry.ownerToken);
@@ -95,8 +105,12 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
           update(key, phase(key));
         }
       });
+      const outcomes = selected.map(row => phase(keys[lineId(row)]));
+      const count = (value: Phase) => outcomes.filter(outcome => outcome === value).length;
+      setError('已发布 ' + count('success') + ' 项 · 待核实 ' + count('unknown') +
+        ' 项 · 被拒绝或未发送 ' + (count('failed') + count('pending')) + ' 项');
       refresh();
-    } catch { setError('已停止提交。请核对账号、星球、时段和库存后重新同步，并检查各项发布记录。'); }
+    } catch (cause) { setError(cause instanceof PidPreviewError ? cause.message : '已停止提交。请核对账号、星球、时段和库存后重新同步，并检查各项发布记录。'); }
     finally { setBusy(''); confirm(false); }
   }
   async function reconcile(key: string, found: boolean) {
@@ -110,7 +124,7 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
     } catch { setError('发布记录已变更，请重新同步'); }
     finally { setBusy(''); }
   }
-  return <AggregatorDialog title="本星发布中心" busy={!!busy} onClose={onClose} width={680}
+  return <AggregatorDialog title={salesOnly ? '本星寄售' : '本星发布中心'} busy={!!busy} onClose={onClose} width={680}
     footer={<>
       <button className={buttonClass} disabled={!!busy} onClick={sync}>重新同步</button>
       <button className={buttonClass} disabled={!!busy} onClick={onClose}>关闭</button>
@@ -118,6 +132,20 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
         onClick={publish}>{busy || '发布所选 ' + selected.length + ' 项'}</button>
     </>}>
     <fieldset className="space-y-3 text-sm" disabled={!!busy}>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="发布平台">
+        <span className="font-semibold">发布到</span>
+        {(['sanha','pid','both'] as const).map(site =>
+          <button type="button" key={site} className={target === site ? primaryClass : buttonClass}
+            aria-pressed={target === site} onClick={() => {
+              if (target === site) return;
+              setTarget(site); confirm(false); setExcluded(new Set()); setError('');
+              if (snapshot) setSnapshot({...snapshot, ...preview(snapshot.data, snapshot.at, '', site)});
+            }}>{site === 'sanha' ? '星光小站' : site === 'pid' ? '星布谷星笺' : '两站同时发布'}</button>)}
+      </div>
+      <p className="text-xs text-text-secondary">
+        {target !== 'pid' && '星光小站（聚合站）寄售仅提交品名与数量。'}
+        {target !== 'sanha' && '星布谷星笺将收到所填昵称、星空码、UID 和选中内容，寄售含单价。不会同步浏览器的发布记录。'}
+      </p>
       <IdentitySwitcher profiles={profiles} defaultId={defaultId} value={identity} onSelect={change} />
       <IdentityFields value={identity} onChange={change} />
       {validateIdentityInput({ ...identity, requireStarCode: true }) &&
@@ -130,11 +158,18 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
           catch { setError('图鉴未同步，其他预览不受影响'); } finally { setBusy(''); }
         }}>同步四页图鉴</button>
       </div>
-      {(['vegetable_prices', 'shop_items'] as const).map(endpoint => {
-        const group = rows.filter(r => r.endpoint === endpoint);
+      {([undefined, 'pid'] as const).flatMap(site => (['consignment_items','vegetable_prices', 'shop_items'] as const).map(endpoint => {
+        const group = rows.filter(r => r.endpoint === endpoint && r.site === site);
         if (!group.length) return null;
-        return <section key={endpoint} className="rounded-lg border border-border p-3 space-y-2">
-          <h3 className="font-semibold">{endpoint === 'shop_items' ? '格连商店（内部） · 每日 06:00' : '本星菜价 · 12:00 / 20:00'}</h3>
+        return <section key={(site ?? 'sanha') + endpoint} className="rounded-lg border border-border p-3 space-y-2">
+          <h3 className="font-semibold">{site ? '星布谷星笺' : '星光小站'} · {endpoint === 'consignment_items'
+            ? '本星寄售' : endpoint === 'shop_items' ? '格连商店（内部）' : '本星菜价'} · {group.length} 项</h3>
+          <button type="button" className="text-xs text-accent" onClick={() => {
+            const next = new Set(excluded);
+            const select = group.some(r => next.has(lineId(r)));
+            for (const r of group) { if (select) next.delete(lineId(r)); else next.add(lineId(r)); }
+            setExcluded(next); confirm(false);
+          }}>{group.some(r => excluded.has(lineId(r))) ? '全选本组' : '取消选择本组'}</button>
           <div className="grid grid-cols-2 gap-2">
             {group.map(row => {
               const id = lineId(row), key = keys[id], state = states[key];
@@ -142,12 +177,14 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
               return <div key={id} className="flex flex-wrap gap-1 items-center">
                 <label className="flex gap-2 items-center">
                   <input type="checkbox" disabled={!enabled} checked={!!enabled && !excluded.has(id)}
-                    onChange={() => { const next = new Set(excluded); if (!next.delete(id)) next.add(id); setExcluded(next); }} />
-                  {row.name}{row.price && ' · ' + row.price}
+                    onChange={() => { const next = new Set(excluded); if (!next.delete(id)) next.add(id); setExcluded(next); confirm(false); }} />
+                  {row.name}{row.quantity && row.price
+                    ? ' × ' + row.quantity + ' · 单价 ' + row.price + ' · 合计 ' + row.quantity * row.price
+                    : row.price && ' · ' + row.price}
                 </label>
                 <span className="text-xs text-text-secondary">{labels[state]}</span>
                 {state === 'unknown' && <button className={buttonClass} onClick={() => setReview(key)}>核对</button>}
-                {review && review === key && <div className="text-xs">请先在聚合站核对本期记录，结果不明时请勿重试。
+                {review && review === key && <div className="text-xs">请先在对应站点核对本期记录，结果不明时请勿重试。
                   <button className={buttonClass} onClick={() => reconcile(key, true)}>已查到</button>
                   <button className={buttonClass} onClick={() => reconcile(key, false)}>确认未发布</button>
                 </div>}
@@ -155,15 +192,15 @@ export function MemoryCenter({ onClose, refresh }: { onClose: () => void; refres
             })}
           </div>
         </section>;
-      })}
+      }))}
       {snapshot && <p className="text-xs text-text-secondary">
-        {snapshot.verifiedHome ? '已匹配本星建筑指纹 · 请核对角色和星球码' :
-          rows.length ? '无本星指纹 · 请手动核实本星及角色' : '没有通过校验的商品或菜价，请检查场景和本星指纹'}
+        {snapshot.verifiedHome ? '当前场景已确认为本星 · 请核对角色和星球码' :
+          rows.length ? '当前场景未确认 · 请手动核实本星及角色' : '未通过校验。请在寻路地图确认当前在本星，再重新同步'}
       </p>}
-      {snapshot?.notes.map(note => <p key={note} className="text-xs text-text-secondary">{note}</p>)}
+      {snapshot?.notes.filter(note => !salesOnly || note.includes('寄售')).map(note => <p key={note} className="text-xs text-text-secondary">{note}</p>)}
       {!!rows.length && <label className="flex items-center gap-2">
         <input type="checkbox" checked={confirmed} onChange={e => confirm(e.target.checked)} />
-        我已确认当前在本星，发布身份与游戏角色一致，无计数商品仍可购买
+        我已核对本星身份、发布平台与在售库存，确认向所选平台发布
       </label>}
       {error && <p role="status">{error}</p>}
     </fieldset>

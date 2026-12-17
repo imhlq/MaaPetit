@@ -95,10 +95,11 @@ class Pace:
 
 
 class Reroute(Exception):
-    def __init__(self, reason, pos, target, heading, blockers):
+    def __init__(self, reason, pos, target, heading, blockers, *, lip=None):
         super().__init__(reason)
         self.reason, self.pos, self.target = reason, pos, target
         self.heading, self.blockers = heading, blockers
+        self.lip = lip
 
 
 class Travel:

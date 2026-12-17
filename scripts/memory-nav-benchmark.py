@@ -8,9 +8,10 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT.parent))
-from tools.island_paths import IslandPaths, compare_routes  # ty: ignore[import-not-found]
-from tools.island_detour import detour  # ty: ignore[import-not-found]
+sys.path.insert(0, str(ROOT / "src"))
+from maapetit.radar_client import sdk
+geometry = sdk().navigation
+IslandPaths, compare_routes, detour = geometry.IslandPaths, geometry.compare_routes, geometry.detour
 
 
 def report(name, values):

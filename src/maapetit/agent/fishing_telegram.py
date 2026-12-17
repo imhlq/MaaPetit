@@ -13,6 +13,8 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+from maapetit.agent.img_types import Frame
+
 from maapetit.agent.diagnostics import diagnostic_image
 from maapetit.paths import app_root
 
@@ -89,7 +91,7 @@ def queue_fishing_event(runtime, frame, message: str) -> None:
     _queue(frame, f"MaaPetit · 海岸巡逻\n{message}\n时间：{datetime.now().astimezone():%Y-%m-%d %H:%M:%S %z}")
 
 
-def _send_event(frame: np.ndarray, token: str, chat_id: str, thread_id: str, caption: str) -> None:
+def _send_event(frame: Frame, token: str, chat_id: str, thread_id: str, caption: str) -> None:
     try:
         height, width = frame.shape[:2]
         scale = min(1.0, 960 / max(width, height))
@@ -103,7 +105,7 @@ def _send_event(frame: np.ndarray, token: str, chat_id: str, thread_id: str, cap
         _LOG.warning("Could not encode fishing event screenshot")
 
 
-def _queue(media: Path | np.ndarray, caption: str) -> None:
+def _queue(media: Path | Frame, caption: str) -> None:
     config = app_root() / "config" / "fishing_replay_telegram.json"
     try:
         settings = json.loads(config.read_text(encoding="utf-8-sig"))

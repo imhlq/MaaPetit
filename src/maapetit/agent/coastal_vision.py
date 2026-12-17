@@ -1980,7 +1980,7 @@ def _single_fish_nose(frame, cx, cy, *, solid_ring=False):
             dark = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
             # Only bridge wider gaps underneath the central bobber glyph.
             repaired = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-            dark[61:110, 61:110] |= repaired[61:110, 61:110]
+            dark[61:110, 61:110] = cv2.bitwise_or(dark[61:110, 61:110], repaired[61:110, 61:110])
             nose = _nose_from_silhouette(dark, ox, oy, cx, cy)
             if nose is not None:
                 return nose
@@ -3219,7 +3219,7 @@ class CoastalVision:
             return CastReticle(state="miss", cx=rcx, cy=rcy, score=score, coverage=cls.confidence, transitions=30, inner_bright=0)
         return None
 
-    def _surf_solid_ring(self, crop, ox, oy, vertical_scale):
+    def _surf_solid_ring(self, crop: Frame, ox: int, oy: int, vertical_scale: float) -> CastReticle | None:
         """Recover an already tracked solid white ellipse against cyan surf."""
         red = crop[:, :, 2]
         thin = cv2.morphologyEx(red, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
@@ -3235,7 +3235,7 @@ class CoastalVision:
                 kernel = np.zeros((2 * ry + 5, 2 * rx + 5), np.float32)
                 if kernel.shape[0] > red.shape[0] or kernel.shape[1] > red.shape[1]:
                     continue
-                cv2.ellipse(kernel, (rx + 2, ry + 2), (rx, ry), 0, 0, 360, 1, 2)
+                cv2.ellipse(kernel, (rx + 2, ry + 2), (rx, ry), 0, 0, 360, (1.0,), 2)
                 scores = cv2.matchTemplate(weights, kernel / kernel.sum(), cv2.TM_CCORR)
                 _, score, _, (x, y) = cv2.minMaxLoc(scores)
                 if score > best_score:

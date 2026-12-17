@@ -8,7 +8,7 @@ import { useAppStore } from '@/stores/appStore';
 import { nextDailyResetCountdown } from '@/stores/accountStateStore';
 import { useExplorationStore } from '@/services/explorationService';
 import { applyUpdateAndRestart } from '@/services/silentUpdater';
-import { ASSIST_ITEMS } from '@/components/ResidentAssistModal';
+import { useAssistItems } from '@/components/ResidentAssistModal';
 import {
   handleUpdateIndicatorAction,
   updateIndicatorState,
@@ -116,9 +116,10 @@ export function StatusBar() {
           : rawDialogueHotkey;
 
   // Count strictly from upstream ASSIST_ITEMS (never counting AssistPickupMode in globalOptionValues)
+  const visibleItems = useAssistItems();
   const selectedCount = useMemo(
-    () => ASSIST_ITEMS.filter((item) => Boolean(explorationSettings[item.key])).length,
-    [explorationSettings],
+    () => visibleItems.filter((item) => Boolean(explorationSettings[item.key])).length,
+    [explorationSettings, visibleItems],
   );
   const resetCountdown = nextDailyResetCountdown(now);
   const tauriRuntime = isTauri();
@@ -259,7 +260,7 @@ export function StatusBar() {
                 )}
               >
                 {assistEnabled
-                  ? `${t('redesign.status.on', '开')} · ${selectedCount}/${ASSIST_ITEMS.length}`
+                  ? `${t('redesign.status.on', '开')} · ${selectedCount}/${visibleItems.length}`
                   : t('redesign.status.off', '关')}
               </span>
             </button>

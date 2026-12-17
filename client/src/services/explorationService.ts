@@ -1,3 +1,4 @@
+import { useRadar } from '@/stores/radarStore';
 import { create } from 'zustand';
 import { toast } from 'sonner';
 import { useAppStore } from '@/stores/appStore';
@@ -197,7 +198,7 @@ async function reconcile() {
   const assistTaskLabel = i18n.t('residentAssist.taskName');
   const task: SelectedTask = {
     id: instanceId, taskName: 'exploration', enabled: true, expanded: false,
-    optionValues: Object.fromEntries(explorationFeatures.map(({ key }) => [key, { type: 'switch', value: state.explorationSettings[key] }])),
+    optionValues: Object.fromEntries(explorationFeatures.map(({ key }) => [key, { type: 'switch', value: (key !== 'AssistRadarBroadcast' || useRadar.getState().ready) && state.explorationSettings[key] }])),
   };
   const runtimeInterface = { ...pi, task: [...pi.task, {
     name: 'exploration', label: assistTaskLabel, entry: 'MaaPetit_Exploration', option: explorationFeatures.map(({ key }) => key),

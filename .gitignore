@@ -1,6 +1,7 @@
 # Local runtime and user data
 /cache/
 /config/
+/PetitRadar/
 /debug/
 /debug_exports/
 /logs/
@@ -80,3 +81,20 @@ SKILL.md
 .local/
 
 /memory-reader/
+/exports/
+**/PetitReader.exe
+**/PetitReader.dll
+**/PetitSnapshot.cs
+**/PetitLayout.cs
+**/PetitCodex.cs
+**/creature_book.json
+**/tree-catalog.json
+**/gelian-catalog.json
+**/shared-island.json
+**/PetitRadar-*.zip
+**/island-search.dll
+**/radar-catalog.json
+**/home-session.sha256
+**/memory-home-session.sha256
+**/memoryCatalog.json
+**/state/endpoint.json

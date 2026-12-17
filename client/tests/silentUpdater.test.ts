@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   external: false,
   dailyReserved: false,
   desktop: true,
+  automaticUpdatesEnabled: true,
   invoke: vi.fn(),
   install: vi.fn(),
   restart: vi.fn(),
@@ -31,6 +32,10 @@ const fixture = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@/edition', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/edition')>(),
+  get automaticUpdatesEnabled() { return fixture.automaticUpdatesEnabled; },
+}));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: fixture.invoke }));
 vi.mock('@/stores/appStore', () => ({
   useAppStore: Object.assign(
@@ -115,6 +120,7 @@ import jaJP from '../src/i18n/locales/ja-JP';
 import koKR from '../src/i18n/locales/ko-KR';
 
 beforeEach(() => {
+  fixture.automaticUpdatesEnabled = true;
   vi.clearAllMocks();
   fixture.busy = false;
   fixture.assistEnabled = false;
@@ -457,6 +463,22 @@ describe('mandatory auto-update and idle install controller', () => {
 
     await applyUpdateAndRestart();
     expect(fixture.restart).toHaveBeenCalledOnce();
+  });
+
+  it('skips background checks and leaves downloaded updates for manual installation in Memory Version', async () => {
+    const edition = await vi.importActual<typeof import('../src/edition')>('@/edition');
+    fixture.automaticUpdatesEnabled = edition.automaticUpdatesEnabled;
+    expect(fixture.automaticUpdatesEnabled).toBe(false);
+    fixture.state.downloadStatus = 'idle';
+    fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
+
+    await checkForSilentUpdate();
+    expect(fixture.check).not.toHaveBeenCalled();
+    await startUpdateDownload();
+    expect(fixture.state.downloadStatus).toBe('completed');
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.install).not.toHaveBeenCalled();
+    expect(fixture.restart).not.toHaveBeenCalled();
   });
 
   it('auto-installs and restarts immediately after download completes when idle', async () => {

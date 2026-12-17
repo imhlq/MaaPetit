@@ -52,8 +52,14 @@ def resolve(scene,spec,*,kind):
                 options = list(adjacent(scene.graph,q))
             except ValueError:
                 continue
+        elif kind == "snow":
+            options = field.stands(scene.graph,q,scene.origin,.65)
+            for radius in (.85, 1.05):
+                if options:
+                    break
+                options = field.stands(scene.graph,q,scene.origin,radius)
         else:
-            options = field.stands(scene.graph,q,scene.origin,1.1 if kind=="mine" else .83)
+            options = field.stands(scene.graph,q,scene.origin,1.1)
         if options:
             result[key] = dict(kind=kind,model=model,id=o["id"],xyz=q,stands=options,ground=options[0],
                                resource=key,consume=key)
@@ -122,22 +128,54 @@ class Shovel:
         equipped = self.match(f,"tab")
         if not equipped:
             f = field.select_tool(nav,lambda frame:self.match(frame,"wheel"),
-                                  lambda frame:self.match(frame,"tab"),(107,-127),.5)
+                                  lambda frame:self.match(frame,"tab"),(107,-127),.5,attempts=2)
             if f is None:
+                nav.report(shovel="wheel_or_slot_missing")
                 return False
         if not self.active(f):
             check()
-            rt.press_key("precision_planting",post_delay=.9)
-        active = self.active(rt.capture())
-        if active:
-            nav.report(shovel="equipped" if not equipped else "already_in_hand")
-        return active
-
-
-def reuse_shovel(ground,others):
-    if not others or any(s["kind"] not in ("dig","mine") for s in others):
+            rt.press_key("precision_planting",post_delay=.25)
+        for _ in range(10):
+            check()
+            if self.active(rt.capture()):
+                nav.report(shovel="equipped" if not equipped else "already_in_hand")
+                return True
+            rt._foreground_input().wait(.1)
+        nav.report(shovel="precision_missing")
         return False
-    return min(others,key=lambda s:math.dist(ground,s["xyz"]))["kind"] == "dig"
+
+
+def stow_shovel(nav, shovel):
+    """Leave precision mode before travel. The next stance is planned later."""
+    rt = nav.runtime
+    check = nav.controls()[1]
+    check()
+    frame = rt.capture()
+    if not shovel.match(frame, "tab"):
+        rt._foreground_input().wait(.15)
+        check()
+        frame = rt.capture()
+        if not shovel.match(frame, "tab"):
+            return
+    if shovel.active(frame):
+        rt.press_key("menu", post_delay=.85)
+        check()
+        frame = rt.capture()
+    # A reward animation can hide the HUD or swallow the first stow input.
+    # Never toggle a tool back on when the shovel icon has already gone.
+    if not shovel.match(frame, "tab"):
+        rt._foreground_input().wait(.15)
+        check()
+        frame = rt.capture()
+    for _ in range(2):
+        if not shovel.match(frame, "tab"):
+            return
+        check()
+        rt.press_key("stow_tool", post_delay=.45)
+        check()
+        frame = rt.capture()
+    if shovel.match(frame, "tab"):
+        nav.report(shovel="stow_unconfirmed")
 
 
 def dig(nav,stop):
@@ -146,10 +184,9 @@ def dig(nav,stop):
     shovel = nav.shovel
     rt = nav.runtime
     check = nav.controls()[1]
-    if not shovel.equip(nav):
-        return Result(False,"switch_failed")
-    ok = False
     try:
+        if not shovel.equip(nav):
+            return Result(False,"shovel_unconfirmed")
         x,z,h = water.cell(stop["xyz"])
         stand = water.cell(stop["ground"])
         yaw = 90*water.DIRECTIONS.index((x-stand[0],z-stand[1]))
@@ -182,16 +219,49 @@ def dig(nav,stop):
         ok = removed(nav,stop)
         return Result(ok,"dug" if ok else "dig_unconfirmed")
     finally:
-        check()
-        if shovel.active(rt.capture()):
-            rt.press_key("menu",post_delay=.85)
-            check()
-            if not (ok and stop.get("keep_shovel")) and shovel.match(rt.capture(),"tab"):
-                rt.press_key("stow_tool",post_delay=.45)
+        stow_shovel(nav, shovel)
 
 
 def drops(nav,q):
     return [t for t in nav.sites if "_Item_202" in t["model"] and math.dist(q,t["xyz"])<1.7]
+
+
+def loose_ore(nav):
+    """One pickup per ground cluster, including drops left by earlier runs."""
+    sites = getattr(nav, "sites", None) or []
+    points = [s for s in sites if "_Item_202" in s["model"] and s["model"].split("_")[0].isdigit()]
+    while points:
+        site = points.pop()
+        q = tuple(site["xyz"])
+        hits = nav.graph._nearest(q, .18)
+        if not hits or math.dist(hits[0][1], q) > .18:
+            continue
+        points = [s for s in points if math.dist(q, s["xyz"]) >= 1.7]
+        key = "ore", q
+        yield dict(id=int(site["model"].split("_")[0]), xyz=q, model=site["model"],
+                   resource=key, consume=key, ground=hits[0][1], collecting=True)
+
+
+def ore_snapshot(nav, stop):
+    with field.scanning(nav, "resources:sites"):
+        sample(nav, stop)
+    loose = drops(nav, stop["xyz"])
+    if hasattr(nav, "report"):
+        nav.report(ore=len(loose), rock=mine_present(nav, stop["xyz"]))
+    return loose
+
+
+def finish_ore(nav, stop, detector):
+    # Once the rock breaks, retries must never swing at an empty tile.
+    stop["collecting"] = True
+    for _ in range(2):
+        result = collect_ore(nav, stop, detector)
+        if not result.verified:
+            return result
+        result = verify_cleared(nav, stop)
+        if result.reason != "pickup_unconfirmed":
+            return result
+    return result
 
 
 def collect_ore(nav,stop,detector):
@@ -204,7 +274,9 @@ def collect_ore(nav,stop,detector):
         p,_ = sample(nav,stop)
         loose = drops(nav,q)
         if not loose:
-            break
+            loose = ore_snapshot(nav, stop)
+            if not loose:
+                return Result(received,"ore_collected" if received else "drop_unconfirmed")
         nearest = min(loose,key=lambda t:math.dist(p,t["xyz"]))["xyz"]
         hit = detector.detect(rt.capture())
         if not hit or hit.label!="拾取" or math.dist(p,nearest)>1.1:
@@ -254,13 +326,12 @@ def mine_present(nav,q):
 
 def verify_cleared(nav,stop):
     """Force a fresh roster, independent of avatar distance and the pickup animation."""
-    with field.scanning(nav,"resources:sites"):
-        sample(nav,stop)
-        if mine_present(nav,stop["xyz"]):
-            return Result(False,"mine_unconfirmed")
-        if drops(nav,stop["xyz"]):
-            return Result(False,"pickup_unconfirmed")
-        return Result(True,"mine_cleared")
+    loose = ore_snapshot(nav,stop)
+    if mine_present(nav,stop["xyz"]):
+        return Result(False,"mine_unconfirmed")
+    if loose:
+        return Result(False,"pickup_unconfirmed")
+    return Result(True,"mine_cleared")
 
 
 def mine(nav,stop):
@@ -308,11 +379,7 @@ def mine(nav,stop):
                 break
     else:
         return Result(False,"mine_unconfirmed")
-    if not drops(nav,q):
-        return Result(False,"drop_unconfirmed")
-    stop["collecting"] = True
-    collected = collect_ore(nav,stop,detector)
-    return verify_cleared(nav,stop) if collected.verified else collected
+    return finish_ore(nav,stop,detector)
 
 
 def clear_prompt(frame,reader,detector):
@@ -328,7 +395,15 @@ def clear_prompt(frame,reader,detector):
     if sq<INTERACT_F_SQ_THRESHOLD or cc<INTERACT_F_CC_THRESHOLD:
         return False
     center = y+dy+icon.shape[0]//2
-    return reader.line(frame[center-15:center+15,878:1060]).strip() == "清扫"
+    strip = frame[center-15:center+15,878:1060]
+    # The two-character label occupies only ~40 px in a 182 px pill.
+    # Keep all trailing glyphs so a longer interaction cannot match by prefix.
+    ink = (strip[2:-2].min(axis=2) > 170).sum(axis=0)
+    cols = (ink >= 2).nonzero()[0]
+    if not len(cols):
+        return False
+    text = reader.line(strip[:, max(0, int(cols[0])-5):int(cols[-1])+6])
+    return (text or "").strip() == "清扫"
 
 
 def snow(nav,stop):
@@ -338,15 +413,31 @@ def snow(nav,stop):
         nav.snow_reader = GainReader(app_root()/"resource/model/ocr",["清扫"])
     detector = field.pickup_detector(nav)
     rt = nav.runtime
-    for attempt in range(2):
+    confirmed = 0
+    for attempt in range(6):
         if attempt:
             rt._foreground_input().wait(.12)
         p,exists = sample(nav,stop)
-        if not exists or math.dist(p,stop["xyz"])>1.15:
+        if not exists:
             return Result(False,"site_changed")
-        if not clear_prompt(rt.capture(),nav.snow_reader,detector):
-            return Result(False,"clear_unconfirmed")
+        gap = math.dist(p,stop["xyz"])
+        if gap <= 1.15 and clear_prompt(rt.capture(),nav.snow_reader,detector):
+            confirmed += 1
+            if confirmed == 2:
+                break
+        else:
+            if confirmed:
+                return Result(False,"snow_prompt_missing")
+            if attempt == 1:
+                nav.report(snow="align", gap=round(gap,2))
+                aligned = field.align(nav,stop,avatar=True)
+                if not aligned.verified:
+                    return aligned
+    else:
+        return Result(False,"snow_prompt_missing")
     nav.controls()[1]()
+    if hasattr(nav,"report"):
+        nav.report(snow="prompt_confirmed")
     if not rt.press_key("interact",post_delay=.1):
         return Result(False,"input_failed")
     ok = removed(nav,stop)
@@ -357,9 +448,10 @@ def perform(nav,stop):
     with field.scanning(nav,"sites"):
         kind = stop["kind"]
         p,exists = sample(nav,stop)
-        if kind=="mine" and stop.get("collecting") and not mine_present(nav,stop["xyz"]):
-            result = collect_ore(nav,stop,field.pickup_detector(nav))
-            return verify_cleared(nav,stop) if result.verified else result
+        if stop.get("collecting"):
+            if mine_present(nav,stop["xyz"]):
+                return Result(False,"mine_unconfirmed")
+            return finish_ore(nav,stop,field.pickup_detector(nav))
         if not exists or math.dist(p,stop["ground"])>.85:
             return Result(False,"site_changed")
         if kind!="snow":

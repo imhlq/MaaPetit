@@ -86,7 +86,7 @@ def stride(gap, error, walking, facing):
     return "walk"
 
 
-def choose(tick, models, attempted, now, min_distance=0.):
+def choose(tick, models, attempted, now, min_distance=0., *, order=None):
     candidates = []
     for o in tick.get("wildlife") or ():
         if o.get("model") not in models or (o["key"],o["model"]) in attempted:
@@ -94,7 +94,7 @@ def choose(tick, models, attempted, now, min_distance=0.):
         age = (now-o["seen"])/1000
         dist = math.dist(o["xyz"][::2], tick["xyz"][::2])
         if 0 <= age < 50 and dist >= min_distance:
-            candidates.append((dist + .16*age, o["key"], o))
+            candidates.append((order.rank(o) if order else (), dist + .16*age, o["key"], o))
     return min(candidates)[-1] if candidates else None
 
 

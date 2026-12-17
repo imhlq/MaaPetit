@@ -1,4 +1,4 @@
-"""Local desktop bridge for the memory-edition workspace. One preview per run."""
+"""Local desktop bridge for the optional radar service. One preview per run."""
 import ctypes
 import json
 import math
@@ -11,20 +11,30 @@ import time
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT.parent)]
+if (ROOT / "src/maapetit/radar_client.py").is_file():
+    sys.path.insert(0, str(ROOT / "src"))
 os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
 # Navigation handles small frames and vectors. Avoid reserving one BLAS
 # workspace per logical CPU before the first NumPy import.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-from tools.live_radar import iter_live, LOCAL  # ty: ignore[import-not-found]
-from tools.island_radar import records, building_boundaries, boundary_layers  # ty: ignore[import-not-found]
-from tools.island_detour import CrossingHistory, walkable_segment  # ty: ignore[import-not-found]
+from maapetit.radar_client import sdk
+
+sdk_api = sdk()
+geometry = sdk_api.navigation
+iter_live = sdk_api.client.iter_live
+records = geometry.records
+building_boundaries, boundary_layers = geometry.building_boundaries, geometry.boundary_layers
+facility_faces, bank_faces, centered_shore = geometry.facility_faces, geometry.bank_faces, geometry.centered_shore
+CrossingHistory, walkable_segment = geometry.CrossingHistory, geometry.walkable_segment
+IslandPaths, BLOCKING_GROUPS = geometry.IslandPaths, geometry.BLOCKING_GROUPS
 from maapetit.agent.navigation.memory_heading import MouseHeading
 from maapetit.agent.navigation.memory_flight import Flight
 from maapetit.agent.navigation.memory_motion import Travel
-from tools.island_paths import IslandPaths, BLOCKING_GROUPS  # ty: ignore[import-not-found]
 from maapetit.agent.navigation.memory_walk import follow, horizontal
+from maapetit.agent.navigation.water import flower_catalog
+from maapetit.agent.navigation import capture_order
+from maapetit.agent.navigation.scene_bag import bag_summary, special_scene
 
 
 def surface(scan):
@@ -37,17 +47,17 @@ def surface(scan):
 
 def verify_surface(nav, scan):
     identity = scan["island"]
-    if identity.get("landmarkId") == nav.island.get("landmarkId"):
+    if identity.get("sceneKey") and identity["sceneKey"] == nav.island.get("sceneKey"):
         if identity.get("layoutId") and identity["layoutId"] == nav.island.get("layoutId"):
             return
-        if identity.get("landmarkId"):
-            maps,tiles = surface(scan)
-            original,base = nav.surface
-            if (maps == original and tiles.keys() == base.keys() and len(base) >= 100
-                    and sum(tiles[k]!=v for k,v in base.items()) <= max(1,len(base)//500)
-                    and math.dist(nav.sample(),scan["scene"]["avatarXYZ"]) <= .8):
-                return
-    raise ValueError("岛屿发生变化，请刷新地图")
+        maps,tiles = surface(scan)
+        original,base = nav.surface
+        if (maps == original and tiles.keys() == base.keys() and len(base) >= 100
+                and sum(tiles[k]!=v for k,v in base.items()) <= max(1,len(base)//500)
+                and math.dist(nav.sample(),scan["scene"]["avatarXYZ"]) <= .8):
+            return
+        raise ValueError("原路线的地形或起点已变化，请刷新地图")
+    raise ValueError("无法确认原场景仍在加载，请刷新地图")
 
 
 def xz(p):
@@ -55,13 +65,40 @@ def xz(p):
 
 
 def window():
+    # Use the Windows inbox shell. End users need neither PowerShell 7 nor
+    # the development checkout to run the packaged desktop client.
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     value = subprocess.check_output([
-        "pwsh", "-NoProfile", "-Command",
+        str(shell), "-NoProfile", "-NonInteractive", "-Command",
         "$game = @(Get-Process PetitPlanet -ErrorAction SilentlyContinue); if ($game.Count -eq 1) { $game[0].MainWindowHandle }; exit 0"
-    ], creationflags=subprocess.CREATE_NO_WINDOW)
+    ], creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
     if not value.strip().isdigit() or not int(value):
         raise ValueError("未找到唯一的游戏窗口。请启动星布谷地，进入室外后刷新地图。")
     return int(value)
+
+
+def focus_game(adapter, hwnd, alive, user):
+    """Restore a minimized game and verify the bound window before driving."""
+    def check_start():
+        if not alive() or user.GetAsyncKeyState(0x77):
+            raise ValueError("已取消寻路")
+        if adapter.hwnd != hwnd or not adapter.window_alive():
+            raise ValueError("游戏窗口已变化，请刷新地图")
+
+    check_start()
+    if adapter.minimized():
+        user.ShowWindow(ctypes.c_void_p(hwnd), 9)
+    if not adapter.foreground():
+        check_start()
+        adapter._activate_window(hwnd)
+    until = time.monotonic() + 1.5
+    while True:
+        check_start()
+        if adapter.foreground() and not adapter.minimized():
+            return
+        if time.monotonic() >= until:
+            raise ValueError("未能自动切换到游戏，已取消寻路")
+        time.sleep(.04)
 
 
 def connect(hwnd, alive, *, camera=False, bind=None):
@@ -88,14 +125,7 @@ def connect(hwnd, alive, *, camera=False, bind=None):
     user = ctypes.windll.user32
     user.GetAsyncKeyState.restype = ctypes.c_short
     user.GetAsyncKeyState(0x77)
-    if adapter.minimized():
-        user.ShowWindow(ctypes.c_void_p(hwnd), 9)
-    user.SetForegroundWindow(ctypes.c_void_p(hwnd))
-    until = time.monotonic() + 8
-    while not adapter.foreground():
-        if not alive() or time.monotonic() > until or user.GetAsyncKeyState(0x77):
-            raise ValueError("未进入游戏前台，已取消")
-        time.sleep(.04)
+    focus_game(adapter, hwnd, alive, user)
 
     # Fishing also polls Runtime.stopped during the bite and reel loops.
     # Latch a short F8 press so both pollers see it until this connection closes.
@@ -178,22 +208,46 @@ class Navigator:
         self.last_pos = None
         self.target_time = -math.inf
         self.last_mode = ""
-        self.feed = iter_live(tracking=True, working=lambda: self.working or "motion", targets=self.target_mode)
+        self.drop_observer = None
+        self.drop_snapshot = None
+        options = {}
+        if getattr(sdk_api.client, "DROP_SNAPSHOTS", False):
+            options["watch_drops"] = lambda: self.drop_observer is not None
+        self.feed = iter_live(tracking=True, working=lambda: self.working or "motion",
+                              targets=self.target_mode, **options)
         self.ticket = None
 
     def load(self, *, render=True):
         self.hwnd = window()
         started = time.perf_counter()
         scan = next(self.feed)
+        self.focus_supported = scan.get("focusSupported", False)
+        self.inventory_supported = scan.get("taskInventory", False)
+        self.drop_supported = scan.get("dropSnapshots", False) and getattr(sdk_api.client, "DROP_SNAPSHOTS", False)
         self.scan_seconds = time.perf_counter() - started
         self.island = scan.get("island", {})
+        special = special_scene(scan)
+        if special and self.island.get("ownership") != "special":
+            self.inventory_supported = False
         self.surface = surface(scan)
         self.origin = scan["scene"]["avatarXYZ"]
         self.last_pos = self.origin
         radar = scan["radar"]
         self.radar_objects = radar["objects"]
         nav = radar["navigation"]
-        tables = json.loads((LOCAL / "tree-catalog.json").read_text(encoding="utf-8-sig"))["tables"]
+        catalog = sdk_api.client.catalog()
+        tables = catalog["tables"]
+        self.item_names = {r["id"]: r.get("name") for r in tables["items"]["rows"]}
+        profile = sdk_api.client.profile()
+        self.species_data = capture_order.catalog(tables, profile, scan.get("catalog")
+                                                  if scan.get("catalog")==catalog.get("sha256") else None)
+        self.flower_plants, self.flower_variants = flower_catalog(tables)
+        self.flower_buds = {r["plant"]:r["bud"] for r in tables["flowers"]["rows"] if r.get("bud")}
+        self.bud_models = {r["model"].split("/")[-1]+"(Clone)":r["id"]
+                           for r in tables["entities"]["rows"] if r["id"] in self.flower_buds.values()
+                           and "_3Flower_" in r.get("model","")}
+        self.flower_names = {r["id"]: r.get("name") for r in tables.get("items", {}).get("rows", [])
+                             if r["id"] in self.flower_variants}
         self.crop_seeds = {ident: row["seed"] for row in tables.get("crops",{}).get("rows",[])
                            for ident in row["seedlings"]}
         rows = [r for r in records(scan, tables) if not own_avatar(r, self.origin)]
@@ -212,15 +266,51 @@ class Navigator:
         faces = [[xz(p) for p in face] for face in self.graph.faces]
         xs, zs = zip(*(p for face in faces for p in face))
         bounds = [min(xs)-1, -max(zs)-1, max(xs)-min(xs)+2, max(zs)-min(zs)+2]
-        river = "".join(polygon([(x-w,z-d),(x+w,z-d),(x+w,z+d),(x-w,z+d)])
-                        for x,_,z,w,_,d in (radar.get("river") or {}).get("cells", []))
+        layers = {key: [] for key in ("river", "bank", "mixed", "unverified", "bridge", "ramp")}
+        for row in rows:
+            if row["group"] != "River":
+                continue
+            x,z,w,d = (row[key] for key in ("x","z","halfX","halfZ"))
+            layer = {"flat":"river", "mixed":"mixed", "unknown":"unverified"}.get(row.get("surface","unknown"), "bank")
+            layers[layer].append(polygon([(x-w,z-d),(x+w,z-d),(x+w,z+d),(x-w,z+d)]))
+        for face in bank_faces(radar, rows):
+            layers["bank"].append(polygon([point[:2] for point in face]))
+        layers.update(shoreLand=[], shoreWater=[])
+        for x,z,dry in centered_shore(radar, rows):
+            layers["shoreLand" if dry else "shoreWater"].append(f"M{x-.3:.2f},{-z-.3:.2f}h.6v.6h-.6Z")
+        for layer, triangle in facility_faces(radar):
+            layers[layer].append(polygon(triangle))
         objects = "".join(f"M{x:.2f},{-z:.2f}m-.16,0a.16,.16 0 1,0 .32,0a.16,.16 0 1,0 -.32,0Z"
                           for x,z in uncertain)
-        return dict(center=xz(self.origin), land="".join(map(polygon, faces)),
-                    river=river, objects=objects, bounds=bounds)
+        summary = None
+        if special:
+            try:
+                counts = self.task_inventory()
+            except (OSError, ValueError, RuntimeError):
+                counts = None
+            summary = bag_summary(counts, tables["items"]["rows"])
+        return dict(sceneOnly=not special and self.island["sceneOnly"] and self.island.get("ownership") != "visit",
+                    special=summary,
+                    center=xz(self.origin), land="".join(map(polygon, faces)),
+                    objects=objects, bounds=bounds, **{k:"".join(v) for k,v in layers.items()})
+
+    def task_inventory(self):
+        read = getattr(sdk_api.client, "task_inventory", None)
+        if self.inventory_supported and read:
+            return read(self.island["sceneId"])
+        return None
+
+    def final_drops(self, after):
+        receive = getattr(sdk_api.client, "drop_tail", None)
+        return receive(self.island["sceneId"], after) if receive else None
 
     def target_mode(self):
         mode = ("+bugs" if self.bugs else "") + ("+fish" if self.fish else "") + ("+stars" if self.stars else "")
+        focus = getattr(self, "focus_key", None)
+        if (getattr(self, "focus_supported", False) and focus and self.bugs
+                and not self.fish and not self.working):
+            self.last_mode = ""
+            return f"{mode}+focus:{focus}"
         if mode == self.last_mode and time.monotonic()-self.target_time < .16:
             return ""
         self.last_mode = mode
@@ -235,8 +325,11 @@ class Navigator:
             self.latest = {}
             self.target_time = -math.inf
         self.flowers = tick.get("flowers")
+        self.flower_forms = tick.get("forms")
         self.crops = tick.get('crops')
         self.sites = tick.get("sites")
+        self.soil_pits = tick.get("soilPits", False)
+        self.wood_drops = tick.get("woodDrops",False)
         self.trees = tick.get("trees") or []
         self.beach = tick.get("beach")
         self.yaw = tick.get("yaw")
@@ -246,6 +339,11 @@ class Navigator:
             reason = tick.get("reason", "no-position")
             raise ValueError(f"定位中断（{reason}），请刷新地图")
         self.last_pos = p
+        frame = tick.get("dropSnapshot")
+        if (self.drop_observer and frame and isinstance(frame.get("sites"), list)
+                and (not self.drop_snapshot or frame["stamp"] > self.drop_snapshot["stamp"])):
+            self.drop_snapshot = frame
+            self.drop_observer(frame)
         if self.travel is not None:
             self.travel.observe(tick["actors"], time.monotonic())
         return p
@@ -312,9 +410,15 @@ def main():
     os.dup2(2, 1)
     # The desktop owns stdin. Stop even if the parent exits while the game has focus.
     import msvcrt
+    import _overlapped  # ty: ignore[import-not-found]  # Windows CPython extension without stubs
+    import _winapi
     pipe = ctypes.c_void_p(msvcrt.get_osfhandle(sys.stdin.fileno()))
+    name = os.environ.get("MAAPETIT_NAV_STOP_EVENT")
+    cancel = _overlapped.CreateEvent(None, True, False, name) if name else None
 
     def alive():
+        if cancel is not None and _winapi.WaitForSingleObject(cancel, 0) != _winapi.WAIT_TIMEOUT:
+            return False
         return bool(ctypes.windll.kernel32.PeekNamedPipe(pipe, None, 0, None, None, None))
 
     import argparse
@@ -327,6 +431,34 @@ def main():
     nav.alive = alive
     nav.mouse_gain = parser.parse_args().mouse_gain or .0536
     flow = mission["DesktopFlow"](nav,net["DesktopNet"])
+    # WebView status can be stale behind the game. Keep the actual step results
+    # locally without tickets, coordinates, screenshots or radar payloads.
+    from logging import Logger
+    from logging.handlers import RotatingFileHandler
+    events = Logger("navigation")
+    try:
+        directory = ROOT / "logs/navigation"
+        directory.mkdir(parents=True, exist_ok=True)
+        events.addHandler(RotatingFileHandler(directory / "tasks.jsonl", maxBytes=2_000_000,
+                                              backupCount=2, encoding="utf8"))
+    except OSError:
+        pass
+    def trace(**row):
+        events.info(json.dumps(dict(at=time.strftime("%Y-%m-%d %H:%M:%S"), **row), ensure_ascii=False))
+    from maapetit.agent.navigation.broadcast import NavigationBroadcast
+    nav.broadcast = NavigationBroadcast(ROOT, trace)
+    def report(**row):
+        if "selected" in row:
+            nav.broadcast.select(row["selected"])
+        fields = {k: str(row[k])[:100] for k in ("aim","outcome","fishing","recovery","food","selected","previous","camera","missing",
+                  "shovel","snow","ore","rock","burst","resource","attempt","kind","seconds","deferred") if k in row}
+        if "bank" in row:
+            trace(bank=row["bank"])
+        if "resync" in row:
+            trace(resync=row["resync"], swing=row["swing"])
+        if fields:
+            trace(**fields)
+    nav.report = report
     monitor = None
     def disarm():
         nonlocal monitor
@@ -355,10 +487,27 @@ def main():
                     result = monitor.status() if action == "star_poll" else monitor.catch(flow,req.get("ticket"))
                 elif req["action"] in ("survey", "begin", "step", "stop"):
                     ticket = req.get("ticket")
+                    if action == "begin":
+                        nav.broadcast.begin(ticket)
+                    elif action != "step":
+                        nav.broadcast.finish()
                     result = flow.request(req["action"], ticket)
+                    # Keep cancellation latched until cleanup has released all input.
+                    if action == "stop" and cancel is not None:
+                        _overlapped.ResetEvent(cancel)
+                    if action in ("begin","step"):
+                        nav.broadcast.update_result(result)
+                        trace(action=action, running=bool(result.get("ticket")),
+                              **{k:result[k] for k in ("reason","done","skipped","net","mixed") if k in result})
+                elif action == "confirm_home":
+                    with sdk_api.client.connect() as client:
+                        result = sdk_api.client.rpc(client, op="confirm_home", scene=nav.island["sceneId"])
+                    if not result.get("confirmed"):
+                        raise ValueError("无法确认当前场景，请刷新地图")
                 elif req["action"] == "map":
                     result = nav.load()
                 elif req["action"] == "route":
+                    nav.broadcast.finish()
                     flow.reset()
                     result = nav.route(req["point"])
                 elif req["action"] == "go":
@@ -366,20 +515,28 @@ def main():
                 else:
                     raise ValueError("无效的寻路操作")
             except ValueError as exc:
+                nav.broadcast.finish("interrupted")
+                trace(error=str(exc)[:180])
                 disarm()
                 flow.reset()
                 result = dict(error=str(exc))
-            except Exception:
+            except Exception as exc:
+                nav.broadcast.finish("interrupted")
+                import traceback
+                trace(error=type(exc).__name__,
+                      frames=[f"{Path(s.filename).name}:{s.lineno}" for s in traceback.extract_tb(exc.__traceback__)[-6:]])
                 disarm()
                 flow.reset()
-                import traceback
                 traceback.print_exc()
                 result = dict(error="导航中止，请确认游戏处于室外前台，刷新地图后重试")
             print(json.dumps(result, allow_nan=False), file=out, flush=True)
     finally:
         disarm()
         flow.reset()
+        nav.broadcast.finish()
         nav.feed.close()
+        if cancel is not None:
+            _winapi.CloseHandle(cancel)
 
 
 if __name__ == "__main__":

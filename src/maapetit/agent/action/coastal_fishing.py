@@ -4443,7 +4443,7 @@ class CoastalFishingAction(CustomAction):
                                         break
                                     if aim_res.status == "cancelled" and aim_res.cancel_reason == "network_disconnect":
                                         net_res = network_guard.check_and_recover(
-                                            runtime, fishing_vision=fishing_vision, adapter=adapter,
+                                            runtime, runtime.capture(), fishing_vision=fishing_vision, adapter=adapter,
                                             dismiss_overlay_fn=lambda img: bool(dismiss_fishing_blocking_popup(runtime, img)[0]),
                                         )
                                         if isinstance(net_res, NetworkFatal):
@@ -6133,10 +6133,13 @@ class CoastalFishingAction(CustomAction):
                     },
                 )
             if web_broadcast is not None:
-                status = "stopped" if runtime.stopped else (
-                    "interrupted" if network_error_reason or overlay_blocked or no_catch_stopped else "completed"
+                web_broadcast.finish(
+                    stats_tracker,
+                    "stopped" if runtime.stopped else (
+                        "interrupted" if network_error_reason or overlay_blocked or no_catch_stopped else "completed"
+                    ),
+                    runtime.fishing_replay,
                 )
-                web_broadcast.finish(stats_tracker, status, runtime.fishing_replay)
             if not patrol_only:
                 from maapetit.agent.telemetry import record_task_metrics
 

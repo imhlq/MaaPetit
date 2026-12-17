@@ -30,7 +30,7 @@ import { explorationFeatures } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
 import type { FlowerColorId, FlowerFamilyId } from '@/utils/flowerHybrid';
 import type { CropWorkbenchTab } from './CropWorkbenchModal';
-import { ASSIST_ITEMS, ResidentAssistModal } from './ResidentAssistModal';
+import { useAssistItems, ResidentAssistModal } from './ResidentAssistModal';
 import { SwitchTrack } from './ui/SwitchTrack';
 
 const FlowerWorkbenchModal = lazy(() => import('./FlowerWorkbenchModal').then((module) => ({ default: module.FlowerWorkbenchModal })));
@@ -105,12 +105,13 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const market = cropMarketWindowInfo(now);
   const marketNextClock = market.nextLabel.split(' ')[0] || '';
 
+  const visibleItems = useAssistItems();
   const enabledItems = useMemo(
-    () => ASSIST_ITEMS.filter((item) => !!explorationSettings[item.key]),
-    [explorationSettings],
+    () => visibleItems.filter((item) => !!explorationSettings[item.key]),
+    [explorationSettings, visibleItems],
   );
   const selectedCount = enabledItems.length;
-  const totalCount = ASSIST_ITEMS.length;
+  const totalCount = visibleItems.length;
 
   // 总开关：一键启停所有已勾选的常驻辅助项（保留子项配置）
   const handleToggleMaster = (next: boolean) => {

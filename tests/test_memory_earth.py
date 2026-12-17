@@ -87,6 +87,42 @@ def test_mining_does_not_stop_at_first_drop(monkeypatch,break_at,expected):
     assert actions == (["primary_action"]*2+["interact"] if expected else ["primary_action"]*3)
 
 
+def test_loose_ore_recovers_clusters_without_mining():
+    nav = NS(graph=NS(_nearest=lambda p,r:[(0,p)]),
+             sites=[DROP, dict(DROP,xyz=(.9,0.,1.5)), dict(DROP,xyz=(8.,0.,0.)), ROCK])
+    stops = list(earth.loose_ore(nav))
+    assert len(stops) == 2
+    assert all(s["collecting"] and s["id"] == 30130 for s in stops)
+
+
+def test_mine_empty_cache_and_late_residual(monkeypatch):
+    actions = []
+    nav = NS(working="sites", controls=lambda:(None,lambda:None), sites=[])
+    def sample():
+        nav.sites = [DROP] if nav.working == "resources:sites" and len(actions) < 2 else []
+        return Q
+    nav.sample = sample
+    nav.runtime = NS(capture=lambda:None,_foreground_input=lambda:NS(wait=lambda _:None),
+                     hold_key=lambda k,d:actions.append(k) is None)
+    monkeypatch.setattr(earth, "gain", lambda _:True)
+    stop = dict(model=ORE,xyz=Q)
+    result = earth.finish_ore(nav,stop,NS(detect=lambda _:NS(label="拾取")))
+    assert result.verified and stop["collecting"] and actions == ["interact","interact"]
+
+
+def test_snow_aligns_after_missing_prompt(monkeypatch):
+    events = []
+    nav = NS(snow_reader=object(), detector=object(), sample=lambda:Q,sites=[dict(model=SNOW,xyz=Q)],
+             controls=lambda:(None,lambda:None),report=lambda **kw:None,
+             runtime=NS(capture=lambda:None,_foreground_input=lambda:NS(wait=lambda _:None),
+                        press_key=lambda k,**kw:events.append(k) is None))
+    monkeypatch.setattr(earth,"clear_prompt",lambda *_:bool(events))
+    monkeypatch.setattr(earth.field,"align",lambda *a,**kw:events.append("align") or NS(verified=True))
+    monkeypatch.setattr(earth,"removed",lambda *_:True)
+    assert earth.snow(nav,dict(model=SNOW,xyz=Q)).verified
+    assert events == ["align","interact"]
+
+
 def test_snow_requires_exact_prompt_twice(monkeypatch):
     from maapetit.agent.daily import exploration
     commands = []
@@ -103,17 +139,8 @@ def test_snow_requires_exact_prompt_twice(monkeypatch):
     assert earth.snow(nav,stop).verified and commands==["interact"]
 
 
-def test_reuse_hint_only_for_a_nearby_mound_in_earth_tasks():
-    dig = dict(kind="dig",xyz=Q)
-    mine = dict(kind="mine",xyz=(12.,0.,1.5))
-    assert earth.reuse_shovel(Q,[mine,dig])
-    assert not earth.reuse_shovel(mine["xyz"],[mine,dig])
-    assert not earth.reuse_shovel(Q,[dig,dict(kind="pickup",xyz=Q)])
-    assert not earth.reuse_shovel(Q,[])
-
-
-@pytest.mark.parametrize("keep,success",[(True,True),(True,False),(False,True)])
-def test_dig_leaves_precision_mode_and_only_reuses_confirmed_shovel(monkeypatch,keep,success):
+@pytest.mark.parametrize("success", [True, False])
+def test_dig_stows_before_next_leg_even_if_dig_unconfirmed(monkeypatch, success):
     keys = []
     ground = (1.5,0.,.9)
     nav = NS(controls=lambda:(None,lambda:None,None,None),sample=lambda:ground,
@@ -122,12 +149,73 @@ def test_dig_leaves_precision_mode_and_only_reuses_confirmed_shovel(monkeypatch,
              runtime=NS(capture=lambda:None,_foreground_input=lambda:NS(wait=lambda _:None),
                         hold_key=lambda key,secs:keys.append(key) is None,
                         press_key=lambda key,**kw:keys.append(key) is None))
-    monkeypatch.setattr(earth.Shovel,"match",lambda *args:True)
+    monkeypatch.setattr(earth.Shovel,"match",lambda self, frame, key: "stow_tool" not in keys and (key=="tab" or "menu" not in keys))
     monkeypatch.setattr(earth,"gain",lambda _:False)
     monkeypatch.setattr(earth,"removed",lambda *_:success)
-    result = earth.dig(nav,dict(ground=ground,xyz=Q,model=MOUND,keep_shovel=keep))
+    result = earth.dig(nav,dict(ground=ground,xyz=Q,model=MOUND))
     assert result.verified == success
-    assert keys == ["primary_action","menu"] + ([] if keep and success else ["stow_tool"])
+    assert keys == ["primary_action","menu","stow_tool"]
+
+
+@pytest.mark.parametrize("frames,expected", [
+    (["normal","empty"], ["stow_tool"]),
+    (["hidden","normal","empty"], ["stow_tool"]),
+    (["hidden","precision","normal","empty"], ["menu","stow_tool"]),
+    (["precision","normal","normal","empty"], ["menu","stow_tool","stow_tool"]),
+    (["precision","empty","empty"], ["menu"]),
+    (["empty","empty"], []),
+])
+def test_shovel_cleanup_handles_hud_transitions(frames, expected):
+    keys = []
+    nav = NS(controls=lambda:(None,lambda:None),report=lambda **kw: None,
+             runtime=NS(capture=iter(frames).__next__,_foreground_input=lambda:NS(wait=lambda _:None),
+                        press_key=lambda key,**kw:keys.append(key)))
+    shovel = NS(active=lambda frame:frame=="precision",match=lambda frame,key:frame in ("precision","normal"))
+    earth.stow_shovel(nav,shovel)
+    assert keys == expected
+
+
+def test_two_mounds_allow_sprint_between_digs(monkeypatch):
+    from maapetit.agent.navigation.memory_motion import Pace
+
+    events = []
+    nav = NS(controls=lambda:(None,lambda:None), yaw=0, report=lambda **kw:None,
+             dock_site=lambda *_:None, held=False, precise=False)
+    def equip(_):
+        nav.held = nav.precise = True
+        events.append("equip")
+        return True
+
+    def key(name, *args, **kwargs):
+        events.append(name)
+        if name == "menu":
+            nav.precise = False
+        elif name == "stow_tool":
+            assert not nav.precise
+            nav.held = False
+        elif name == "sprint":
+            assert not nav.held
+        return True
+
+    nav.runtime = NS(capture=lambda:(nav.held,nav.precise), press_key=key, hold_key=key,
+                     _foreground_input=lambda:NS(wait=lambda _:None))
+    nav.shovel = NS(equip=equip, active=lambda f:all(f), match=lambda f,k:f[0])
+    monkeypatch.setattr(earth,"sample",lambda nav,stop:(stop["ground"],True))
+    monkeypatch.setattr(earth,"gain",lambda _:False)
+    monkeypatch.setattr(earth,"removed",lambda *_:True)
+    def dig(x):
+        assert earth.dig(nav,dict(ground=(x,0.,.9),xyz=(x,0.,1.5),model=MOUND)).verified
+
+    dig(1.5)
+    pace = Pace(lambda:key("sprint"))
+    pace.update((1.5,0.,.9),0.,30.)
+    pace.update((2.25,0.,.9),.25,29.25)
+    assert pace.fast
+    pace.update((30.,0.,.9),7.,1.5)
+    assert not pace.fast
+    dig(31.5)
+    cycle = ["equip","primary_action","menu","stow_tool"]
+    assert events == cycle + ["sprint","sprint"] + cycle
 
 
 def test_scattered_ore_recovery_walks_to_remaining_pieces(monkeypatch):

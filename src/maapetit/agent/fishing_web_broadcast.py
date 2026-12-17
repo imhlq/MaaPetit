@@ -14,7 +14,56 @@ from maapetit.agent.fishing_stats import stats_path
 from maapetit.paths import app_root
 
 
-class FishingWebBroadcast:
+class TaskPublisher:
+    """Launch the configured publisher with a private control file per task."""
+
+    def __init__(self, root: Path, log):
+        self._root = root
+        self._log = log
+        self._directory: Path
+        self._state_path: Path
+
+    def _prepare(self):
+        self._directory = Path(mkdtemp(prefix="maapetit-web-"))
+        self._state_path = self._directory / "task.json"
+
+    def _launch(self, shell: str, launcher: str) -> bool:
+        root = self._root
+        try:
+            output = root / "logs" / "fishing_web_broadcast.log"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            # WinPS must load its own modules even if MaaPetit inherited a PowerShell 7 environment.
+            environment = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+            with output.open("ab") as stream:
+                process = subprocess.Popen(
+                    [shell, "-NoProfile", "-NonInteractive", "-File", launcher, "-Task", str(self._state_path)],
+                    cwd=Path(launcher).parent,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    env=environment,
+                )
+        except OSError:
+            self._cleanup()
+            self._log("网页播报未启动：无法运行本地同步程序。")
+            return False
+
+        Thread(target=self._monitor, args=(process, output, self._directory), name="fishing-web-broadcast", daemon=True).start()
+        self._log("已启动本轮网页播报。")
+        return True
+
+    def _monitor(self, process: subprocess.Popen[bytes], output: Path, directory: Path) -> None:
+        code = process.wait()
+        shutil.rmtree(directory, ignore_errors=True)
+        if code:
+            self._log(f"网页播报同步程序退出（{code}），日志：{output}", after_stop=True)
+
+    def _cleanup(self) -> None:
+        shutil.rmtree(self._directory, ignore_errors=True)
+
+
+class FishingWebBroadcast(TaskPublisher):
     @classmethod
     def start(cls, tracker, log) -> FishingWebBroadcast | None:
         root = app_root()
@@ -33,47 +82,14 @@ class FishingWebBroadcast:
         if not broadcast.update(tracker):
             broadcast._cleanup()
             return None
-        try:
-            output = root / "logs" / "fishing_web_broadcast.log"
-            output.parent.mkdir(parents=True, exist_ok=True)
-            # WinPS must load its own modules even if MaaPetit inherited a PowerShell 7 environment.
-            environment = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
-            with output.open("ab") as stream:
-                process = subprocess.Popen(
-                    [shell, "-NoProfile", "-NonInteractive", "-File", launcher, "-Task", str(broadcast._state_path)],
-                    cwd=Path(launcher).parent,
-                    stdin=subprocess.DEVNULL,
-                    stdout=stream,
-                    stderr=subprocess.STDOUT,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                    env=environment,
-                )
-        except OSError:
-            broadcast._cleanup()
-            log("网页播报未启动：无法运行本地同步程序。")
-            return None
-
-        Thread(target=broadcast._monitor, args=(process, output), name="fishing-web-broadcast", daemon=True).start()
-        log("已启动本轮网页播报。")
-        return broadcast
+        return broadcast if broadcast._launch(shell, launcher) else None
 
     def __init__(self, root: Path, tracker, log):
-        self._root = root
-        self._log = log
-        self._directory = Path(mkdtemp(prefix="maapetit-web-"))
-        self._state_path = self._directory / "task.json"
+        super().__init__(root, log)
+        self._prepare()
         self._account_key = None
         self._session_id = tracker.session_id
         self._started_at = tracker.started_at
-
-    def _monitor(self, process: subprocess.Popen, output: Path) -> None:
-        code = process.wait()
-        self._cleanup()
-        if code:
-            self._log(f"网页播报同步程序退出（{code}），日志：{output}", after_stop=True)
-
-    def _cleanup(self) -> None:
-        shutil.rmtree(self._directory, ignore_errors=True)
 
     def _write_state(self, account_key: str, status: str, ended_at: str | None = None) -> bool:
         if not self._directory.is_dir():

@@ -13,17 +13,24 @@ class MouseHeading:
         self.gain = math.radians(gain)
         self.angle = None
         self.last_turn = -math.inf
+        self.confirmed = False
         self.commands = []
         self.errors = []
         self.previous = None
 
     def sync_camera(self, now):
         value = self.camera() if self.camera else None
+        self.confirmed = False
         if value is None or not math.isfinite(value):
             return False
-        # Ignore a frame that may still predate the previous mouse command.
-        if now-self.last_turn >= .065:
-            self.angle = math.radians(value)
+        measured = math.radians(value)
+        elapsed = now-self.last_turn
+        # Accept an early observation only if it agrees with the commanded
+        # rotation. An old camera frame must not undo the previous correction.
+        if elapsed >= .065 or (elapsed >= .025 and self.angle is not None and
+                abs(math.remainder(measured-self.angle, math.tau)) <= math.radians(.6)):
+            self.angle = measured
+            self.confirmed = True
             self.direct += 1
         return True
 
@@ -91,6 +98,7 @@ class MouseHeading:
         limit = min(420, int(math.radians(23)/self.gain))
         dx = max(-limit, min(limit, round(delta/self.gain)))
         self.turn(dx)
+        self.confirmed = False
         self.angle = math.remainder(heading+dx*self.gain, math.tau)
         self.last_turn = now
         self.commands.append(dx)

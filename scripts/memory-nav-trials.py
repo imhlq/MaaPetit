@@ -10,7 +10,8 @@ import statistics
 import time
 
 api = runpy.run_path(str(Path(__file__).with_name("memory-nav.py")))
-from tools.island_paths import compare_routes, mix, clip_span, cells  # ty: ignore[import-not-found]
+geometry = api["geometry"]
+compare_routes, mix, clip_span, cells = geometry.compare_routes, geometry.mix, geometry.clip_span, geometry.cells
 
 
 def labels(mesh, plan):

@@ -2,6 +2,10 @@
 import math
 
 
+class TakeoffMisaligned(ValueError):
+    """Forward input released before a jump was sent."""
+
+
 class Flight:
     def __init__(self, mouse=None):
         self.mouse = mouse
@@ -23,7 +27,9 @@ class Flight:
             if (remaining < .025 or abs(p[1]-pos[1]) > .22 or
                     math.dist(pos,p) > .55 or elapsed > .42):
                 release()
-                raise ValueError("起跳前未能稳定对准岸边")
+                if math.dist(pos,p) > .8 or abs(p[1]-pos[1]) > .22:
+                    raise ValueError("起跳前坐标不稳定，已停止")
+                raise TakeoffMisaligned("起跳前未能稳定对准岸边")
             if gap < 1.8:
                 if elapsed >= .09:
                     return p

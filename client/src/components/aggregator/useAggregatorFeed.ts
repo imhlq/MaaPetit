@@ -6,7 +6,34 @@ import { scheduleResetReload } from './resetScheduler';
 export function responseBelongsToWindow(response: AggregatorFetchResponse, now: number) {
   return response.windowKey === aggregatorWindowKey(response.endpoint, now);
 }
-export function useAggregatorFeed(request: AggregatorFetchRequest) {
+type ListReply = AggregatorFetchResponse<AggregatorListData>;
+
+export function canExtend(reply: ListReply) {
+  const { pagination, nextCursor, hasMore } = reply.data;
+  return Boolean(pagination && pagination.page < 1000 && hasMore !== false && (hasMore || nextCursor ||
+    pagination.page < (pagination.totalPages ?? Math.ceil(pagination.total / pagination.limit))));
+}
+
+export async function gatherListings(first: ListReply, next: (page: number, cursor?: string) => Promise<ListReply>,
+  active: () => boolean, progress: (reply: ListReply) => void, additional = 4) {
+  const unique = new Map(first.data.items.map(item => [String(item.id), item]));
+  let reply = first;
+  for (let i = 0; i < additional && active() && canExtend(reply); i++) {
+    const page = Number(reply.data.pagination.page) + 1;
+    const part = await next(page, reply.data.nextCursor ?? undefined);
+    if (!active() || part.windowKey !== first.windowKey) return;
+    const before = unique.size;
+    for (const item of part.data.items) unique.set(String(item.id), item);
+    if (unique.size === before && part.data.items.length) throw new Error('incomplete');
+    reply = { ...part, stale: reply.stale || part.stale, expiresAt: Math.min(reply.expiresAt, part.expiresAt),
+      data: { ...part.data, pagination: { ...part.data.pagination, page },
+        hasMore: part.data.items.length ? part.data.hasMore : false, items: [...unique.values()] } };
+    progress(reply);
+    if (!part.data.items.length) break;
+  }
+}
+
+export function useAggregatorFeed(request: AggregatorFetchRequest, allPages = false) {
   const [response, setResponse] = useState<AggregatorFetchResponse<AggregatorListData> | null>(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [reset, setReset] = useState(false);
   const [now, setNow] = useState(Date.now()), [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
@@ -41,18 +68,25 @@ export function useAggregatorFeed(request: AggregatorFetchRequest) {
     })();
     return () => { cancelled = true; };
   }, [request.endpoint, visible, metadataReset]);
-  const load = useCallback(async (forceRefresh = false) => {
+  const load = useCallback(async (forceRefresh = false, append = false) => {
     if (!alive.current || latestRequest.current !== request || document.visibilityState === 'hidden' || pendingReset.current?.endpoint === request.endpoint) return;
     const id = ++sequence.current; inFlight.current = true; setLoading(true); setError('');
     try {
-      const r = await aggregatorFetch<AggregatorListData>({ ...request, forceRefresh });
+      const r = append && current.current ? current.current : await aggregatorFetch<AggregatorListData>({ ...request, forceRefresh });
       if (!alive.current || latestRequest.current !== request || id !== sequence.current || !responseBelongsToWindow(r, Date.now())) return;
       setResponse(r); setReset(false); resetEndpoint.current = null; current.current = r;
+      if (allPages) {
+        const active = () => alive.current && latestRequest.current === request && id === sequence.current
+          && document.visibilityState !== 'hidden' && responseBelongsToWindow(r, Date.now());
+        await gatherListings(r, (page, cursor) => aggregatorFetch<AggregatorListData>({ ...request, page, cursor, forceRefresh }),
+          active, reply => { current.current = reply; setResponse(reply); }, append ? 5 : 4);
+        if (!active()) return;
+      }
       try { const s = await aggregatorCacheStatus(); if (alive.current && id === sequence.current) setStatus(s); } catch { /* status is supplementary */ }
     } catch (cause) {
       if (alive.current && id === sequence.current) { setError(cause instanceof Error ? cause.message : String(cause)); }
     } finally { if (alive.current && id === sequence.current) { inFlight.current = false; setLoading(false); } }
-  }, [request]);
+  }, [request, allPages]);
   useEffect(() => {
     const visibility = () => { setVisible(document.visibilityState !== 'hidden'); setNow(Date.now()); };
     document.addEventListener('visibilitychange', visibility);
@@ -60,7 +94,7 @@ export function useAggregatorFeed(request: AggregatorFetchRequest) {
   }, []);
   useEffect(() => {
     sequence.current++; inFlight.current = false;
-    const queryKey = JSON.stringify(request), changed = lastQuery.current !== queryKey;
+    const queryKey = JSON.stringify([request, allPages]), changed = lastQuery.current !== queryKey;
     lastQuery.current = queryKey;
     if (changed) { current.current = null; setResponse(null); setError(''); }
     const key = aggregatorWindowKey(request.endpoint);

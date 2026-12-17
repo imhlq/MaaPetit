@@ -1844,6 +1844,10 @@ export default {
         shortLabel: 'Harvest Stats',
         hint: 'Passively monitors gain toasts and radiant dialogues to track fish, clamming, and bug catches',
       },
+      AssistRadarBroadcast: {
+        label: 'Radar Broadcast',
+        hint: 'Share player and wildlife positions with the configured live dashboard while Resident Assist runs.',
+      },
       AssistRhythm: {
         label: 'Auto-Rhythm Challenge',
         shortLabel: 'Rhythm',

@@ -12,6 +12,44 @@ import { SwitchButton } from '@/components/FormControls';
 import { DesktopOnlyWrapper } from '@/components/ui/DesktopOnlyWrapper';
 import { HelpTip } from '@/components/ui/HelpTip';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
+import { invoke } from '@tauri-apps/api/core';
+import { refreshRadar, useRadarReady } from '@/stores/radarStore';
+
+type RadarLocation = { path: string | null; custom: boolean };
+
+function RadarDirectory() {
+  const [location, setLocation] = useState<RadarLocation>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const ready = useRadarReady();
+  useEffect(() => {
+    void invoke<RadarLocation>('petit_radar_location').then(setLocation).catch(e => setError(String(e)));
+  }, [ready]);
+  async function change(reset: boolean) {
+    setBusy(true);
+    setError('');
+    try {
+      setLocation(await invoke<RadarLocation>('set_petit_radar_location', { reset }));
+      await refreshRadar();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mp-card space-y-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="mp-set-row-label">PetitRadar · {ready ? '已连接' : '未连接'}</span>
+        <button className="ml-auto text-sm text-accent" disabled={busy} onClick={() => void change(false)}>选择目录</button>
+        {location?.custom && <button className="text-sm" disabled={busy} onClick={() => void change(true)}>恢复自动查找</button>}
+      </div>
+      <p className="break-all text-xs text-text-secondary">{location?.custom ? '指定目录' : '自动查找'} · {location?.path || '未找到安装目录'}</p>
+      <p className="text-xs text-text-secondary">仅选择可信的内核安装目录。切换前请停止任务，切换后请刷新地图。</p>
+      {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+    </div>
+  );
+}
 
 export function GeneralSection() {
   const { t } = useTranslation();
@@ -192,6 +230,7 @@ export function GeneralSection() {
   return (
     <section id="section-general" className="space-y-4">
       <h2 className="text-base font-bold text-text-primary">{t('settings.general')}</h2>
+      {isTauri() && isWindowsOS(backendOS) && <RadarDirectory />}
 
       {/* 启动、托盘与交互 */}
       <div className="mp-card">

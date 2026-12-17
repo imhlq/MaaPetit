@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { useAccountStateStore } from './accountStateStore';
+import { useRadar } from './radarStore';
 import { readCodex, readCooking, type Collection, type Ingredients, type Member } from '@/services/petitMemory';
 
 export const sections = {
@@ -14,7 +15,8 @@ export function validateCollection(data: Collection) {
   const seen = new Set<number>();
   if (typeof data.catalog !== 'string' || !data.catalog || !Array.isArray(data.members) || !Number.isFinite(Date.parse(data.captured)) || !data.members?.length)
     throw new Error('invalid collection');
-  for (const item of data.members) {
+  if (data.goods !== undefined && !Array.isArray(data.goods)) throw new Error('invalid goods');
+  for (const item of [...data.members, ...(data.goods ?? [])]) {
     if (typeof item.name !== 'string' || !item.name || !Number.isSafeInteger(item.id) || seen.has(item.id) || !Number.isSafeInteger(item.sub)
       || (item.unlocked !== null && typeof item.unlocked !== 'boolean')) throw new Error('invalid member');
     seen.add(item.id);
@@ -42,6 +44,14 @@ export const useCollection = create<Snapshot>(() => ({
 
 let generation = 0;
 let pending: Promise<Collection> | undefined;
+useRadar.subscribe((next, prev) => {
+  if (prev.ready && !next.ready) {
+    generation++;
+    // Only a verified saved book may survive a kernel switch. Pantry counts
+    // are specific to the session and must be reloaded after reconnecting.
+    useCollection.setState({ data: restore(activeRole()), pantry: undefined, duration: 0, saved: false });
+  }
+});
 useAccountStateStore.subscribe((next, prev) => {
   const role = next.data?.account_key ?? null;
   if (role === (prev.data?.account_key ?? null) && next.data?.uid === prev.data?.uid) return;
@@ -50,12 +60,14 @@ useAccountStateStore.subscribe((next, prev) => {
 });
 
 export function syncCollection(section: 'codex' | 'cooking' = 'codex'): Promise<Collection> {
+  if (!useRadar.getState().ready) return Promise.reject(new Error('unavailable'));
   if (pending) return pending;
   const started = performance.now();
   useCollection.setState({ busy: true });
   pending = (async () => {
     const accounts = useAccountStateStore.getState();
     const role = (await accounts.refresh()).account_key ?? null;
+    if (!useRadar.getState().ready) throw new Error('unavailable');
     const version = generation;
     // Inventory is session-only. Never serialize it with saved book progress.
     let pantry = useCollection.getState().pantry;

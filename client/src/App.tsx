@@ -1,3 +1,5 @@
+import { useRadarReady, watchRadar } from '@/stores/radarStore';
+import { automaticUpdatesEnabled, memoryVersionTitle } from '@/edition';
 import { useAccountStateStore } from '@/stores/accountStateStore';
 import { useFishingOverlaySync } from '@/hooks/useFishingOverlaySync';
 import { useWindowPinSync } from '@/hooks/useWindowPinSync';
@@ -113,10 +115,6 @@ const LazyTaskStatsPage = lazy(async () => {
 });
 const LazyAggregatorPage = lazy(() => import('@/components/AggregatorPage'));
 
-const LazyAutoWelcomeDialog = lazy(async () => {
-  const module = await import('@/components/WelcomeDialog');
-  return { default: module.AutoWelcomeDialog };
-});
 
 const LazyInstallConfirmModal = lazy(async () => {
   const module = await import('@/components/InstallConfirmModal');
@@ -149,6 +147,8 @@ const LazyVersionWarningModal = lazy(async () => {
 });
 
 function App() {
+  const enhanced = useRadarReady();
+  useEffect(watchRadar, []);
   const logRetentionDays = useAppStore((state) => state.logRetentionDays);
   const anyInstanceRunning = useAppStore((state) => state.instances.some((instance) => instance.isRunning));
   const explorationEnabled = useExplorationStore((state) => state.enabled);
@@ -376,7 +376,8 @@ function App() {
   const [updateStartupReady, setUpdateStartupReady] = useState(false);
   useEffect(() => {
     if (
-      !updateStartupReady
+      !automaticUpdatesEnabled
+      || !updateStartupReady
       || loadingState !== 'success'
       || !isTauri()
       || import.meta.env.DEV
@@ -397,7 +398,7 @@ function App() {
 
   // 监听任务 / 常驻辅助空闲与更新下载完成，空闲后自动安装并重启
   useEffect(() => {
-    if (!isTauri() || import.meta.env.DEV || isDebugVersion(projectInterface?.version)) {
+    if (!automaticUpdatesEnabled || !isTauri() || import.meta.env.DEV || isDebugVersion(projectInterface?.version)) {
       return;
     }
     const unsubApp = useAppStore.subscribe((state, prev) => {
@@ -432,30 +433,15 @@ function App() {
 
   // 设置窗口标题（根据 ProjectInterface V2 协议）
   useEffect(() => {
-    if (!projectInterface) return;
-
-    const langKey = getInterfaceLangKey(language);
-    const translations = interfaceTranslations[langKey];
-
-    // 优先使用 title 字段（支持国际化），否则使用 name + version
-    // 注意：协议规定 title 默认为 name + version，不是 label + version
-    let title: string;
-    if (projectInterface.title) {
-      title = resolveI18nText(projectInterface.title, translations);
-    } else {
-      const version = projectInterface.version;
-      title = version ? `${projectInterface.name} ${version}` : projectInterface.name;
-    }
-
-    setWindowTitle(title);
+    setWindowTitle(memoryVersionTitle(projectInterface?.version, enhanced));
 
     // 同时更新托盘 tooltip（只显示项目名称）
-    if (isTauri()) {
+    if (projectInterface && isTauri()) {
       invoke('update_tray_tooltip', { tooltip: projectInterface.name }).catch((err) => {
         log.warn('设置托盘 tooltip 失败:', err);
       });
     }
-  }, [projectInterface, language, interfaceTranslations]);
+  }, [projectInterface, enhanced]);
 
   // 同步托盘右键菜单文案到当前语言
   useEffect(() => {
@@ -995,7 +981,7 @@ function App() {
       // Interactive startup alone consumes update notes. Unattended startup preserves them.
       const autoStart = useAppStore.getState().isAutoStartMode;
       const currentVersionNow = result.interface.version || '';
-      if (!autoStart && currentVersionNow && !isDebugVersion(currentVersionNow)) {
+      if (automaticUpdatesEnabled && !autoStart && currentVersionNow && !isDebugVersion(currentVersionNow)) {
         const pending = peekUpdateCompleteInfo();
         const lastSeen = getLastSeenAppVersion();
         let changelog = '';
@@ -1051,7 +1037,7 @@ function App() {
       }
 
       // 启动时若已有下载好的待安装包，先自动安装并重启到新版本再执行任务；失败或外部安装程序时再继续启动任务。
-      if (hasPendingUpdate && isTauri() && !import.meta.env.DEV) {
+      if (automaticUpdatesEnabled && hasPendingUpdate && isTauri() && !import.meta.env.DEV) {
         const installed = await tryAutoInstallUpdate();
         if (installed && useAppStore.getState().installStatus === 'completed') {
           return;
@@ -1727,20 +1713,12 @@ function App() {
 
   // 计算显示标题（根据 ProjectInterface V2 协议）
   const getDisplayTitle = () => {
-    if (!projectInterface) return { title: 'MXU', subtitle: 'MaaFramework 下一代通用 GUI' };
+    if (!projectInterface) return { title: memoryVersionTitle(), subtitle: 'MaaFramework 下一代通用 GUI' };
 
     const langKey = getInterfaceLangKey(language);
     const translations = interfaceTranslations[langKey];
 
-    // 优先使用 title 字段（支持国际化），否则使用 name + version
-    // 注意：协议规定 title 默认为 name + version，不是 label + version
-    let title: string;
-    if (projectInterface.title) {
-      title = resolveI18nText(projectInterface.title, translations);
-    } else {
-      const version = projectInterface.version;
-      title = version ? `${projectInterface.name} ${version}` : projectInterface.name;
-    }
+    const title = memoryVersionTitle(projectInterface.version);
 
     // 副标题：使用 description（支持国际化）或默认
     const subtitle = projectInterface.description
@@ -1778,14 +1756,6 @@ function App() {
   // 已实测 850 / 1024 / 1280 三档无横向溢出。
   const globalModals = (
     <>
-      {projectInterface?.welcome && setupVersion >= SETUP_VERSION && (
-        <Suspense
-          fallback={<div className="fixed inset-0 z-50 pointer-events-none" aria-hidden />}
-        >
-          <LazyAutoWelcomeDialog />
-        </Suspense>
-      )}
-
       {projectInterface && setupVersion < SETUP_VERSION && (
         <Suspense fallback={<div className="fixed inset-0 z-50 pointer-events-none" aria-hidden />}>
           <LazyFirstRunSetup />

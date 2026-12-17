@@ -72,7 +72,13 @@ def execute_stop(nav, action, stop, log):
         nav.approach(stop, log)
         release()
         check()
+        receipts = getattr(nav, "receipts", None)
+        if receipts is not None:
+            receipts.start_point(stop)
+            check()
         result = action.perform(nav, stop)
+        if receipts is not None and receipts.current is not None:
+            receipts.current["outcome"] = result.reason
         check()
         return result, nav.sample()
     finally:

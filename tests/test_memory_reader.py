@@ -37,6 +37,32 @@ def install_stub(home, protocol=1):
     return folder
 
 
+def test_portable_discovery_order(tmp_path, monkeypatch):
+    root = tmp_path / "桌面" / "MaaPetit"
+    monkeypatch.setattr(app, "APP_ROOT", root)
+    monkeypatch.delenv("PETITRADAR_HOME", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.chdir(tmp_path)
+    install_stub(tmp_path / "PetitRadar")  # A caller's working directory is untrusted.
+    with pytest.raises(app.Unavailable, match="missing"):
+        app.home()
+    for path in (tmp_path / "local/PetitRadar", root.parent / "PetitRadar.Runtime", root / "PetitRadar"):
+        assert install_stub(path) == app.current()
+    env = tmp_path / "environment"
+    monkeypatch.setenv("PETITRADAR_HOME", str(env))
+    assert install_stub(env) == app.current()
+    config = root / "config/petit-radar.txt"
+    config.parent.mkdir()
+    custom = tmp_path / "指定 位置"
+    config.write_text(str(custom), encoding="utf-8")
+    assert install_stub(custom) == app.current()
+    config.write_text("../relative", encoding="utf-8")
+    with pytest.raises(app.Unavailable, match="invalid"):
+        app.current()
+    config.unlink()
+    assert app.home() == env
+
+
 def test_missing_ignores_nearby_files_and_python_path(home, monkeypatch):
     monkeypatch.syspath_prepend(str(home))
     (home / "petitradar.py").write_text("raise AssertionError()")
@@ -108,6 +134,38 @@ def test_reader_reuses_connection_and_never_replays_after_loss(home, monkeypatch
     (home / "current.json").unlink()
     assert session.request("market")["reason"] == "missing"
     assert calls[-2:] == ["connect", "closed"]
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_status_reconnects_a_stale_pipe_only_once(monkeypatch, recovered):
+    from unittest.mock import Mock
+
+    client = Mock()
+    info = dict(version="test", capabilities=app.CAPABILITIES, protocol=app.PROTOCOL)
+    client.hello.side_effect = [info, BrokenPipeError(), info if recovered else EOFError()]
+    monkeypatch.setattr(app, "sdk", lambda: SimpleNamespace(client=client))
+    session = Session()
+    assert session.request("status")["ready"]
+    assert session.request("status")["ready"] is recovered
+    assert client.connect.call_count == 2
+    assert client.connect.return_value.close.call_count == (1 if recovered else 2)
+    client.rpc.assert_not_called()
+
+
+def test_public_release_boundary():
+    import release
+    for name in ("tools/PetitSnapshot.cs", "bin/peTitReadeR.EXE", "exports/PetitRadar-core.zip",
+                 r"resource\memory-reader\catalog.json", "data/catalog.json", "some/PETITRADAR/client.py",
+                 "scripts/gelian-catalog.json", "src/island-search.dll", "local/state/endpoint.json",
+                 "scripts/setup_core.py", "island_radar.html", "private/shop-history.sqlite3",
+                 "tools/../data/other.json"):
+        with pytest.raises(ValueError):
+            release.verify_client_only(name)
+    release.verify_client_only("resource/image/game/catalog.json")
+    for script in release.RADAR_CLIENT_SCRIPTS:
+        source = (ROOT / "scripts" / script).read_text(encoding="utf8")
+        assert "from tools." not in source and "ROOT.parent" not in source
+        assert "ReadProcessMemory" not in source and "PetitReader" not in source
 
 
 def test_protocol_cannot_register_an_ambient_package(home, monkeypatch):

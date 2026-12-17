@@ -11,6 +11,30 @@ def route(points, jumps=()):
             "jumps": [{"index": i} for i in jumps]}
 
 
+@pytest.mark.parametrize("grounded", [False,True])
+def test_takeoff_replans_only_after_ground_confirmation(monkeypatch,grounded):
+    from types import SimpleNamespace
+    from maapetit.agent.navigation import memory_walk as walk
+    from maapetit.agent.navigation.memory_motion import Travel,Reroute
+    p,lip,end = (0,0,.1),(0,0,0),(0,0,2)
+    plans,failed = [],[]
+    def leg(plan,*args):
+        if plans:
+            return end
+        raise Reroute("takeoff",p,end,None,[],lip=lip)
+    monkeypatch.setattr(walk,"_leg",leg)
+    travel = Travel(None,lambda *args:plans.append(args) or route([p,end]),grounded=lambda _:grounded)
+    travel.crossings = SimpleNamespace(blocked=set(),record=lambda *args:failed.append(args))
+    def run():
+        return follow(route([lip,end],[0]),lambda:p,None,lambda:None,lambda:None,travel=travel)
+    if grounded:
+        assert run()==end and len(plans)==1 and failed==[(lip,end,False)]
+    else:
+        with pytest.raises(ValueError,match="坐标不稳定"):
+            run()
+        assert not plans and not failed
+
+
 class Sim:
     def __init__(self, yaw=0., speed=3., land=True):
         self.pos = (0., 0., 0.)
@@ -313,3 +337,20 @@ def test_lookahead_checks_actual_corridor_and_cannot_skip_jump():
     assert lookahead(t,p,steps,0) == 1
     assert lookahead(t,p,steps,1) == 1
     assert lookahead(t,p,steps,2) == 2
+
+@pytest.mark.parametrize("first,last,accepted", [
+    (0.1,0.1,True), (2.6,2.65,True), (2.6,3.1,False), (12.,12.,False), (-2.4,-2.4,False),
+])
+def test_resync_only_on_verified_leg(monkeypatch, first,last,accepted):
+    from types import SimpleNamespace
+    from maapetit.agent.navigation.memory_walk import resync_walk
+    monkeypatch.setattr(time, "sleep", lambda _:None)
+    travel = SimpleNamespace(grounded=lambda p:True, visible=lambda *a:True)
+    def recover():
+        points = iter([(first,0,0),(last,0,0)])
+        return resync_walk(travel,(0,0,0),(2.5,0,0),(10,0,0),points.__next__,lambda:None)
+    if accepted:
+        assert recover() == (last,0,0)
+        travel.grounded = lambda p:False
+    with pytest.raises(ValueError,match="坐标突变"):
+        recover()

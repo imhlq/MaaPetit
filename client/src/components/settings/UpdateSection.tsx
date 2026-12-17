@@ -1,3 +1,4 @@
+import { automaticUpdatesEnabled } from '@/edition';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -398,7 +399,7 @@ export function UpdateSection() {
     resetDownloadState();
     setUpdateInfo(null);
     setMirrorChyanChannel(channel);
-    if (!isDebugMode && isDesktop) {
+    if (automaticUpdatesEnabled && !isDebugMode && isDesktop) {
       void checkForUpdateNow();
     }
   }, [
@@ -539,15 +540,16 @@ export function UpdateSection() {
         </div>
       )}
 
-      {/* #166 强制频道自动更新状态卡 */}
       <div className="mp-card">
         <div className="mp-set-row">
           <div className="mp-set-row-left">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="mp-set-row-label">
-                <span>{t('silentUpdate.autoUpdate')}</span>
-                <HelpTip alwaysVisible content={t('silentUpdate.autoUpdateHint')} />
-              </div>
+              {automaticUpdatesEnabled && (
+                <div className="mp-set-row-label">
+                  <span>{t('silentUpdate.autoUpdate')}</span>
+                  <HelpTip alwaysVisible content={t('silentUpdate.autoUpdateHint')} />
+                </div>
+              )}
               {downloadStatus === 'completed' && updateInfo?.versionName && (
                 <span className="mp-pill mp-pill-accent font-mono">
                   更新已就绪 {updateInfo.versionName}

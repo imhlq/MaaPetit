@@ -8,13 +8,15 @@ import time
 import sys
 
 api = runpy.run_path(str(Path(__file__).with_name("memory-nav.py")))
-from tools.island_tour import best_order  # ty: ignore[import-not-found]
-from tools.live_radar import BEACH_MATERIALS  # ty: ignore[import-not-found]
+best_order = api["geometry"].best_order
+BEACH_MATERIALS = api["geometry"].BEACH_MATERIALS
 
 
 from maapetit.agent.navigation.field import align as face
-from maapetit.agent.navigation import earth, field as field_actions, wood
+from maapetit.agent.navigation import capture_order, earth, field as field_actions, harvest, uproot, water, wood
 from functools import partial
+from maapetit.agent.navigation.loot import Receipts
+from maapetit.agent.navigation.mixed import CAPTURES, MixedRun
 from maapetit.agent.navigation.mission import Action, Budget, Result, execute_stop, prepare, run
 
 
@@ -138,7 +140,7 @@ class FieldNavigator(api["Navigator"]):
             groups.append("beach")
         if "chop" in kinds:
             groups.append("trees")
-        if kinds & earth.KINDS:
+        if kinds & earth.KINDS or "pickup" in kinds:
             groups.append("sites")
         mode = "resources" if len(groups)==3 else "motion"
         if 0 < len(groups) < 3:
@@ -147,17 +149,22 @@ class FieldNavigator(api["Navigator"]):
             self.origin = self.sample()
         if "pickup" in kinds and self.beach is None:
             raise ValueError("资源刷新失败")
-        if kinds & earth.KINDS and self.sites is None:
+        if "sites" in groups and self.sites is None:
             raise ValueError("地面资源扫描中断")
         if not kinds & {"pickup","chop"}:
             return
         lookup = wood.tree_lookup(self.trees) if "chop" in kinds else None
+        if lookup:
+            self.resume_states = {}
         updated = []
         for obj in self.radar_objects:
             if "pickup" in kinds and obj["id"] in BEACH_MATERIALS:
                 continue
             if lookup and any("_1Tree_" in n for n in obj["names"]):
-                obj = dict(obj, state=lookup(obj))
+                state = lookup(obj)
+                obj = dict(obj, state=state)
+                if state and wood.partial_progress(state):
+                    self.resume_states[wood.tree_key(obj)] = state
             updated.append(obj)
         if "pickup" in kinds:
             updated.extend(self.beach)
@@ -187,7 +194,7 @@ class FieldNavigator(api["Navigator"]):
     def _approach(self, stop, log):
         p = self.sample()
         x, _, z = stop["ground"]
-        if math.dist(p, stop["ground"]) > .6:
+        if math.dist(p, stop["ground"]) > stop.get("arrival_radius", .6):
             preview = self.route((x, z),origin=p)
             if math.dist(self.plan["route"][-1], stop["ground"]) > .12:
                 raise ValueError("目标楼层不一致")
@@ -252,6 +259,10 @@ def collect(scene, spec):
 
 
 def pickup(nav, stop):
+    if stop.get("collecting"):
+        return earth.perform(nav,stop)
+    if "model" in stop and wood.tree_drop(stop):
+        return wood.sweep(nav,stop)
     field_actions.pickup_detector(nav)
     with field_actions.scanning(nav, "navigate"):
         status = interact(nav, stop)
@@ -275,9 +286,11 @@ def facing_stop(scene, spec):
     return [dict(ground=spec["stand"], xyz=spec["look_at"])]
 
 
+HARVEST = {"harvest": "none", "harvest-before": "before", "harvest-after": "after"}
 STATIC = {"pickup","chop"} | earth.KINDS
-TOOLS = {"chop","dig","mine"}
+TOOLS = {"chop","dig","mine","uproot"}
 ACTIONS = {
+    "uproot": Action(uproot.resolve, uproot.perform),
     **{k:Action(partial(earth.resolve,kind=k),earth.perform) for k in earth.KINDS},
     "chop": Action(wood.resolve, wood.chop),
     "pickup": Action(collect, pickup),
@@ -309,6 +322,9 @@ FIELD_JUMP_COST = 6.
 class DesktopFlow:
     """One bounded request per stop. The next step needs a fresh continuation ticket."""
     def __init__(self, nav, net_factory=None):
+        self.last_loot = None
+        nav.receipts = None
+        self.mixed = None
         self.net_factory = net_factory
         self.net = None
         self.nav = nav
@@ -320,25 +336,96 @@ class DesktopFlow:
         self.nav.report = lambda **event: None
         self.garden = None
         self.watering = None
+        self.flowers = None
+        self.dug = None
+
+    def finish_loot(self, reason):
+        if self.nav.receipts is not None:
+            self.last_loot = self.nav.receipts.finish(reason)
+            self.nav.receipts = None
 
     def reset(self):
+        # Release first, even if final inventory reconciliation blocks or fails.
+        if getattr(self.nav, "inputs", None):
+            self.nav.inputs[2]()
+            self.nav.inputs = None
+        self.finish_loot("stopped")
+        if self.mixed is not None:
+            self.mixed.close()
+            self.mixed = None
+        self.completed_trees = []
+        self.drop_checks = {}
+        self.nav.drop_observer = None
+        self.nav.drop_snapshot = None
         self.travel_graph = None
         if self.net is not None:
             self.net.close()
             self.net = None
         self.nav.allow_food = False
+        self.nav.capture_order = None
         self.garden = None
+        self.flowers = None
+        self.dug = None
         self.token = None
         self.pending = []
-        if getattr(self.nav, "inputs", None):
-            self.nav.inputs[2]()
-            self.nav.inputs = None
 
     def snapshot(self, reason=None):
+        if not self.token and self.nav.receipts is not None:
+            self.finish_loot(reason or "completed")
         return dict(points=[dict(kind=s["kind"], id=s["id"], pos=api["xz"](s["xyz"]))
                             for s in self.pending], pos=api["xz"](self.pos),
                     total=self.total, done=self.done, skipped=self.skipped,
-                    reason=reason, ticket=self.token, missingTrees=self.missing_trees)
+                    reason=reason, ticket=self.token, missingTrees=self.missing_trees,
+                    uprooted=self.dug, loot=self.last_loot)
+
+    def flower_status(self, running, reason=None):
+        task = self.flowers
+        assert task is not None
+        if running and not reason and (task.left or self.pending):
+            self.token = api["secrets"].token_hex(16)
+        else:
+            self.token = None
+            self.nav.allow_food = False
+        result = self.snapshot(reason)
+        points = {water.cell(stop["xyz"]): stop["id"] for stop in self.pending}
+        points.update({c:task.ripe[c] for c in task.left})
+        picked = len(task.ripe) - len(task.left)
+        result.update(points=[dict(kind="harvest", id=i, pos=api["xz"](water.world(c)))
+                              for c,i in sorted(points.items())],
+                      total=len(task.ripe)+task.dig_total, done=picked+self.done,
+                      harvest=dict(mode=task.mode, phase="pick" if task.collecting else "dig",
+                                   ripe=len(task.ripe), picked=picked, holds=task.holds,
+                                   digs=task.dig_total, filled=self.done))
+        return result
+
+    def flower_step(self):
+        task = self.flowers
+        assert task is not None
+        if task.collecting:
+            try:
+                task.pick()
+            except PriorityTarget:
+                task.route = None
+            self.pos = self.nav.sample()
+            if not task.left and self.pending:
+                task.collecting = False
+                self.pending = task.recheck(self.pending)
+                self.skipped += task.dig_total - len(self.pending)
+        else:
+            result = self.field_step()
+            if result["reason"]:
+                return self.flower_status(False, result["reason"])
+            if not self.pending and task.left:
+                task.collecting = True
+        return self.flower_status(True)
+
+    def capture_task(self, kind):
+        if kind == "fish":
+            from maapetit.agent.navigation.fishing import FishingTask
+            return FishingTask(self.nav, ApproachBlocked)
+        if not self.net_factory:
+            raise ValueError("捕获任务不可用")
+        return self.net_factory(self.nav, kind)
 
     def net_status(self, running, reason=None):
         net = self.net
@@ -351,7 +438,9 @@ class DesktopFlow:
         else:
             net.close()
             self.net = None
-        return dict(self.snapshot(reason),net=dict(kind=net.kind,last=net.last,meals=net.meals,seconds=net.seconds))
+        return dict(self.snapshot(reason),net=dict(kind=net.kind,last=net.last,meals=net.meals,seconds=net.seconds),
+                    captureCounts=getattr(net, "counts", None),
+                    priorityWarning=getattr(self.nav.capture_order, "warning", ""))
 
     def water_status(self, running, reason=None):
         garden = self.garden
@@ -367,26 +456,36 @@ class DesktopFlow:
         else:
             self.nav.allow_food = False
         return dict(self.snapshot(reason), watering=garden.kind, assisting=garden.assisting,
-                    beds=sum(bool(b & garden.left) for b in garden.beds))
+                    bedCounts=garden.bed_counts, beds=sum(bool(b & garden.left) for b in garden.beds))
 
     def request(self, action, ticket):
         if action == "stop":
             self.reset()
-            return {}
+            return {"loot": self.last_loot} if self.last_loot else {}
         if action in ("survey", "begin"):
             self.reset()
-            if action == "begin" and ticket and ticket.endswith("+food"):
+            self.last_loot = None
+            food = action == "begin" and ticket and ticket.endswith("+food")
+            if food:
                 ticket = ticket.removesuffix("+food")
+            kind, _, order = (ticket or "").partition("+")
+            parts = kind.split(",")
+            mixed = len(parts) > 1 and bool(set(parts) & CAPTURES)
+            if mixed and (not set(parts) <= CAPTURES | {"pickup"} or len(set(parts)) != len(parts)):
+                raise ValueError("钓鱼、捕虫、赶海只能与采集混编")
+            if mixed or kind in CAPTURES:
+                if order not in ("","quality","both","nearby"):
+                    raise ValueError("无效的捕获优先级")
+                ticket = kind
+                if action == "begin" and order != "nearby" and hasattr(self.nav, "species_data"):
+                    self.nav.capture_order = capture_order.CaptureOrder(self.nav.species_data, order)
+            if food:
                 selected = set(ticket.split(","))
-                if ticket not in ("star","insect","shore","fish","water","farm") and not (selected <= STATIC and selected & TOOLS):
+                if not mixed and ticket not in ("star","insect","shore","fish","water","farm","uproot","harvest-before","harvest-after") and not (selected <= STATIC and selected & TOOLS):
                     raise ValueError("请选择有效的任务")
                 self.nav.allow_food = True
-            if ticket == "fish":
-                from maapetit.agent.navigation.fishing import FishingTask
-                self.net = FishingTask(self.nav,ApproachBlocked)
-                return self.net_status(self.net.start(action=="begin"))
-            if ticket in ("insect","star","shore") and self.net_factory:
-                self.net = self.net_factory(self.nav,ticket)
+            if not mixed and ticket in ("fish","insect","star","shore"):
+                self.net = self.capture_task(ticket)
                 return self.net_status(self.net.start(action == "begin"))
             if ticket in ("water","farm"):
                 if self.watering is None:
@@ -397,37 +496,74 @@ class DesktopFlow:
                 self.total = self.garden.total
                 self.skipped = 0
                 return self.water_status(action == "begin")
-            kinds = STATIC if action == "survey" else set((ticket or "").split(","))
-            if not kinds or not kinds <= STATIC:
+            if ticket in HARVEST:
+                self.nav.travel = self.nav.ticket = None
+                self.flowers = harvest.IslandHarvest(self.nav, HARVEST[ticket])
+                self.pending = self.flowers.digs.copy()
+                self.dug = {}
+                self.pos = self.nav.origin
+                self.total = len(self.pending)
+                self.done = self.skipped = self.steps = 0
+                self.tools_paused = self.missing_trees = False
+                return self.flower_status(action == "begin")
+            kinds = {"uproot"} if ticket == "uproot" else STATIC if action == "survey" else set((ticket or "").split(","))
+            if mixed:
+                kinds = {"pickup"} & set(parts)
+            if kinds == {"uproot"}:
+                self.dug = {}
+                self.nav.travel = self.nav.ticket = None
+                targets = uproot.resolve(self.nav, {})
+            elif not kinds and mixed:
+                self.nav.origin = self.nav.last_pos
+            elif not kinds or not kinds <= STATIC:
                 raise ValueError("请选择有效的任务")
-            self.nav.refresh(kinds)
+            else:
+                self.nav.refresh(kinds)
+                targets = []
             self.pos = self.nav.origin
             self.missing_trees = "chop" in kinds and not self.nav.trees and any(
                 any("_1Tree_" in n for n in o["names"]) for o in self.nav.radar_objects)
             if action == "begin" and "chop" in kinds and self.missing_trees:
                 raise ValueError("树木状态未载入，请刷新地图或单独选择采集")
             groups = {}
+            if self.dug is not None:
+                groups["uproot"] = targets
+            if "chop" in kinds:
+                groups["chop"] = wood.resolve(self.nav, {"id": "all"})
             if "pickup" in kinds:
                 groups["pickup"] = [s for item in sorted(set(BEACH_MATERIALS.values()))
                                     for s in collect(self.nav, {"item": item})]
-            if "chop" in kinds:
-                groups["chop"] = wood.resolve(self.nav, {"id": "all"})
+                groups["pickup"].extend(wood.loose_stops(self.nav, groups.get("chop", ())))
+                groups["pickup"].extend(earth.loose_ore(self.nav))
             for kind in sorted(kinds & earth.KINDS):
                 groups[kind] = earth.resolve(self.nav,{},kind=kind)
             unique = {s["resource"]: dict(s, kind=k) for k, group in groups.items() for s in group}
             self.pending = list(unique.values())
             self.total = len(self.pending)
-            self.done = self.skipped = self.steps = self.failures = 0
+            self.done = self.skipped = self.steps = 0
             self.tools_paused = False
             if action == "begin" and self.pending:
+                if kinds & {"chop", "mine"} and hasattr(self.nav, "task_inventory"):
+                    self.nav.receipts = Receipts(self.nav.task_inventory, self.nav.item_names,
+                                                  api["ROOT"] / "logs/navigation/loot")
+                if getattr(self.nav, "drop_supported", False) and kinds & {"chop", "pickup"}:
+                    self.nav.drop_observer = self.observe_drops
                 if hasattr(self.nav.graph, "travel_view"):
-                    cost = FIELD_JUMP_COST if kinds & {"dig","mine"} else self.nav.graph.jump_cost
+                    cost = FIELD_JUMP_COST if kinds & {"dig","mine","uproot"} else self.nav.graph.jump_cost
                     self.travel_graph = self.nav.graph.travel_view(cost)
                 self.token = api["secrets"].token_hex(16)
+            if mixed:
+                self.mixed = MixedRun(self, parts, self.capture_task)
+                return self.mixed.start(action == "begin")
             return self.snapshot()
         if action != "step" or not self.token or ticket != self.token:
             raise ValueError("任务已失效，请重新开始")
         self.token = None
+        if self.mixed is not None:
+            try:
+                return self.mixed.step()
+            except PriorityTarget:
+                return self.mixed.status(True)
         if self.net is not None:
             try:
                 return self.net_status(*self.net.step())
@@ -444,6 +580,8 @@ class DesktopFlow:
                 self.garden.pos = self.nav.sample()
                 return self.water_status(False,"water_stamina")
             return self.water_status(True)
+        if self.flowers is not None:
+            return self.flower_step()
         if self.travel_graph is None:
             return self.field_step()
         graph = self.nav.graph
@@ -452,6 +590,25 @@ class DesktopFlow:
             return self.field_step()
         finally:
             self.nav.graph = graph
+
+    def observe_drops(self, frame):
+        # This runs on ordinary navigation ticks, never from a polling thread.
+        # Only schedule work here. Never interrupt a current movement or action.
+        for key, stop in list(self.drop_checks.items()):
+            if frame["stamp"] <= stop["check_after"]:
+                continue
+            del self.drop_checks[key]
+            del stop["check_after"]
+            residual = [s for s in frame["sites"] if wood.matches_drop(stop, s)]
+            if not residual:
+                self.done += 1
+            elif stop["attempt"] >= 3:
+                self.skipped += 1
+                self.nav.report(outcome="pickup_unconfirmed", resource=key)
+            else:
+                stop["defer"] = self.steps + 2
+                self.pending.append(stop)
+                self.nav.report(residual_drops=len(residual), resource=key)
 
     def field_step(self):
         started = time.perf_counter()
@@ -472,10 +629,6 @@ class DesktopFlow:
         self.steps += 1
         stop = batch[0]
         kind = stop["kind"]
-        if kind == "dig":
-            others = [s for s in available if s is not stop]
-            # A hint only. The next step still replans and verifies the actual tool.
-            stop["keep_shovel"] = earth.reuse_shovel(stop["ground"], others)
         attempt = stop.get("attempt", 0) + 1
         stop["attempt"] = attempt
         self.nav.report(start=stop["resource"], kind=kind, attempt=attempt,
@@ -498,6 +651,9 @@ class DesktopFlow:
             self.nav.controls()[1]()
             self.pos = self.nav.sample()
             ok, status, blocked = False, str(exc), True
+        if self.dug is not None and stop.get("dug"):
+            name = stop["name"]
+            self.dug[name] = self.dug.get(name, 0) + 1
         if status == "no_stamina":
             self.tools_paused = True
             self.nav.report(outcome=status, verified=False, deferred=True, kind=kind,
@@ -506,18 +662,29 @@ class DesktopFlow:
                 self.token = api["secrets"].token_hex(16)
                 return self.snapshot()
             return self.snapshot(status)
-        can_reposition = status == "unchanged_tree" and any(
+        can_reposition = (status == "unchanged_tree" or
+                          (status == "hit_unconfirmed" and stop.get("pending_swing") is not None)) and any(
             math.dist(q, stop["ground"]) > .7 for q in stop.get("stands", []))
-        repeat = can_reposition or blocked or status in ("alignment_timeout", "invalid_stance", "prompt_unconfirmed", "occupied_before_chop")
+        cleanup = kind == "chop" and stop.get("cleanup_only") and status in (
+            "pickup_unconfirmed", "pickup_changed", "drop_unconfirmed")
+        ore_retry = stop.get("collecting") and status in ("pickup_unconfirmed","pickup_changed","drop_unconfirmed")
+        site_retry = status in ("shovel_unconfirmed", "snow_prompt_missing") or (
+            kind == "dig" and status == "tool_unconfirmed")
+        repeat = cleanup or ore_retry or site_retry or can_reposition or blocked or status in ("alignment_timeout", "invalid_stance", "prompt_unconfirmed", "occupied_before_chop")
         fatal = False
-        if ok:
+        verified_drops = stop.pop("verified_drops", None) if ok else None
+        if ok and status == "pickup_pending":
+            self.drop_checks[stop["resource"]] = stop
+        elif ok:
             if kind in earth.KINDS:
                 self.nav.finished_sites.add(stop["resource"])
+            if (kind == "chop" and not self.nav.drop_observer
+                    and stop.get("cleanup_only") and not stop.get("final_sweep")):
+                self.completed_trees.append(stop)
             self.done += 1
-            self.failures = 0
         elif repeat and attempt < 3:
             # A shovel can try another adjacent tile before leaving the area.
-            delay = 2
+            delay = 0 if cleanup or ore_retry or site_retry else 2
             if "stands" in stop:
                 alternatives = [q for q in stop["stands"] if math.dist(q, stop["ground"]) > .7]
                 if alternatives:
@@ -527,21 +694,48 @@ class DesktopFlow:
             stop["defer"] = self.steps + delay
         else:
             self.skipped += 1
-            if status not in ("object_unconfirmed", "tree_unconfirmed", "occupied_before_chop"):
-                self.failures += 1
-            fatal = self.failures >= 3 or status in (
+            # Exhausted local retries only skip this site. Global input and
+            # equipment failures still stop the run immediately.
+            fatal = not site_retry and status in (
                 "switch_failed", "missing_tool_template", "tool_unconfirmed", "camera_unavailable",
-                "input_failed", "swing_failed", "missing_pickup_template", "food_unconfirmed")
+                "input_failed", "swing_failed", "missing_pickup_template", "food_unconfirmed",
+                "uproot_unconfirmed", "fill_unconfirmed")
         deferred = not ok and repeat and attempt < 3
-        self.nav.report(outcome=status, verified=ok, deferred=deferred, kind=kind,
+        self.nav.report(outcome=status, verified=ok and status != "pickup_pending", deferred=deferred, kind=kind,
                         resource=stop["resource"], attempt=attempt, pos=self.pos,
                         seconds=round(time.perf_counter()-started, 3))
         if not deferred:
             self.pending.remove(stop)
         if fatal:
             return self.snapshot(status)
+        # execute_stop already sampled the final pose after the hold. It may
+        # have delivered a new roster before the stop was added to drop_checks.
+        if self.drop_checks and self.nav.drop_snapshot:
+            self.observe_drops(self.nav.drop_snapshot)
+        if not self.pending and self.drop_checks and hasattr(self.nav, "final_drops"):
+            # The route has ended. Only an already running background publisher
+            # can supply a newer frame now. No destination may be held up here.
+            after = max(s["check_after"] for s in self.drop_checks.values())
+            frame = self.nav.final_drops(after)
+            if frame and frame["stamp"] > after:
+                self.nav.drop_snapshot = frame
+                self.observe_drops(frame)
+        if not self.pending and self.drop_checks:
+            # No more travel ticks. Never spin, request a scan or claim success
+            # against a stale frame when the session ends between revisions.
+            self.skipped += len(self.drop_checks)
+            self.drop_checks.clear()
+            self.nav.drop_observer = None
+            return self.snapshot("drop_snapshot_missing")
+        if not self.pending and self.completed_trees:
+            self.pending = wood.remaining_trees(self.nav, self.completed_trees, verified_drops)
+            self.completed_trees.clear()
+            self.done -= len(self.pending)
+            self.nav.report(tree_rechecks=len(self.pending))
         if self.pending:
             self.token = api["secrets"].token_hex(16)
+        else:
+            self.nav.drop_observer = None
         return self.snapshot()
 
 

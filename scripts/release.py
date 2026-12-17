@@ -33,6 +33,44 @@ SOURCE_FILES = ("interface.json", ".gitignore", ".gitattributes", ".node-version
                 "AGENTS.md", "README.md", "README.en.md", "CHANGELOG.md",
                 "THIRD_PARTY_NOTICES.md", "LICENSE", "LICENSE.md")
 RUNTIME_DIRS = ("ai", "resource", "tasks", "options")
+RADAR_CLIENT_SCRIPTS = (
+    "memory-client.py", "memory-nav.py", "memory-mission.py", "memory-water.py", "memory-insect.py",
+)
+# Check the tracked tree as well as both archives. Ignoring a local directory
+# does not protect against a forced git add or an untracked runtime copy.
+PRIVATE_DIRECTORIES = {"memory-reader", "petitradar", "petitreader", "local-client-update"}
+PRIVATE_FILES = {
+    "petitsnapshot.cs", "petitlayout.cs", "petitcodex.cs", "petitreader.exe", "petitreader.dll",
+    "creature_book.json", "memorycatalog.json", "tree-catalog.json", "gelian-catalog.json",
+    "radar-catalog.json", "shared-island.json", "home-session.sha256", "memory-home-session.sha256",
+    "radar_worker.py", "shared_island.py", "live_radar.py", "petit_data.py", "memory_reader.py",
+    "petit_codex.py", "island_search.rs", "island-search.dll", "island_radar.py", "island_paths.py",
+    "read-petitsnapshot.ps1", "stage-memory-reader.ps1", "setup_core.py", "build_core.py",
+    "island_radar.html", "radar_missions.js", "radar_switch.html", "island_tour.py",
+    "radar_stream.py", "island_search.py", "island_detour.py", "shop-history.sqlite3",
+}
+
+
+def verify_client_only(name: str) -> None:
+    path = PurePosixPath(name.replace("\\", "/").lower())
+    if (path.is_absolute() or ".." in path.parts or PRIVATE_DIRECTORIES.intersection(path.parts) or path.name in PRIVATE_FILES
+            or path.match("data/catalog.json") or path.match("state/endpoint.json")
+            or path.name.startswith(("petitradar-", "petitreader."))):
+        raise ValueError(f"Private radar component in MaaPetit: {name}")
+
+
+def verify_git_boundary() -> None:
+    if (ROOT / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files", "--cached", "-z"], cwd=ROOT)
+        staged = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"], cwd=ROOT)
+        for entry in staged.decode("utf-8").split("\0"):
+            if entry:
+                verify_client_only(entry)
+        for entry in tracked.decode("utf-8").split("\0"):
+            if entry and (ROOT / entry).exists():
+                verify_client_only(entry)
+
+
 GENERATED_DIRS = {"node_modules", "target", "dist", "__pycache__", ".git", "schemas", ".cloudflare", ".wrangler"}
 GENERATED_SUFFIXES = {".pyc", ".pyo", ".pdb"}
 LOCAL_HELPER_PATTERNS = (
@@ -133,6 +171,7 @@ def locked_maafw_version() -> str:
 
 
 def verify_source():
+    verify_git_boundary()
     if uv := shutil.which("uv"):
         result = subprocess.run([uv, "lock", "--check", "--offline", "--no-cache"], cwd=ROOT)
         if result.returncode:
@@ -152,6 +191,7 @@ def verify_source():
     validate_fragments(ROOT)
     files = list(source_files())
     for path in files:
+        verify_client_only(path.relative_to(ROOT).as_posix())
         # TypeScript config files use JSONC and are checked by the frontend build.
         if path.suffix == ".json" and not path.name.startswith("tsconfig"):
             read_json(path)
@@ -225,6 +265,9 @@ def _is_native_library(path: Path) -> bool:
 
 
 def copy_runtime_assets(output: Path) -> None:
+    (output / "scripts").mkdir(exist_ok=True, parents=True)
+    for name in RADAR_CLIENT_SCRIPTS:
+        shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
     for directory in RUNTIME_DIRS:
         shutil.copytree(ROOT / directory, output / directory, ignore=runtime_ignored)
     shutil.copy2(ROOT / "interface.json", output / "interface.json")
@@ -283,6 +326,11 @@ def install_locked_wheels(site_packages: Path, python_version: str, platform_tag
     # Console entry points (e.g. f2py.exe) and uv's target lock file are not needed in the runtime.
     shutil.rmtree(site_packages / "bin", ignore_errors=True)
     (site_packages / ".lock").unlink(missing_ok=True)
+    # uv may record a local checkout URL and installation timestamp in the
+    # wheel metadata. The portable copy has no dependency on either.
+    for metadata in site_packages.glob("maapetit-*.dist-info"):
+        for name in ("direct_url.json", "uv_cache.json"):
+            (metadata / name).unlink(missing_ok=True)
 
 
 def stage_maafw_from_wheels(site_packages: Path, output: Path, maafw_ver: str) -> None:
@@ -389,7 +437,9 @@ def write_zip(path: Path, files, base: Path):
     with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=6, strict_timestamps=False) as archive:
         for source in sorted(files):
-            archive.write(source, source.resolve().relative_to(base).as_posix())
+            name = source.resolve().relative_to(base).as_posix()
+            verify_client_only(name)
+            archive.write(source, name)
     temporary.replace(path)
 
 
@@ -424,8 +474,10 @@ def collect_dependency_licenses(output: Path):
         info = read_json(package_json)
         collect(package_json.parent, "npm", info["name"], info["version"], info.get("license"))
 
+    local_cargo = ROOT / ".build/cargo"
+    local_registry = any((local_cargo / "registry" / sub).is_dir() for sub in ("src", "cache"))
     cargo_home = Path(os.environ.get("CARGO_HOME") or
-                      (ROOT / ".build/cargo" if (ROOT / ".build/cargo").is_dir() else Path.home() / ".cargo"))
+                      (local_cargo if local_registry else Path.home() / ".cargo"))
     registry_src = cargo_home / "registry/src"
     registry_cache = cargo_home / "registry/cache"
     if not registry_src.is_dir() and not registry_cache.is_dir():
@@ -585,7 +637,7 @@ def find_makensis() -> Path | None:
 
 def staged_release_files(stage_dir: Path) -> list[Path]:
     stage_root = stage_dir.resolve()
-    return sorted(
+    files = sorted(
         p for p in stage_root.rglob("*")
         if p.is_file()
         and not p.is_symlink()
@@ -595,6 +647,9 @@ def staged_release_files(stage_dir: Path) -> list[Path]:
         and p.suffix.lower() not in GENERATED_SUFFIXES
         and not is_local_helper(p, root=stage_root)
     )
+    for path in files:
+        verify_client_only(path.relative_to(stage_root).as_posix())
+    return files
 
 
 def nsis_string(value: str) -> str:

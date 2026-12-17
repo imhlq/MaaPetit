@@ -157,7 +157,8 @@ export function DesktopAppShell({
   const renderMainRoute = () => {
     switch (currentPage) {
       case 'navigation':
-        return isTauri() ? <Suspense fallback={loadingFallback}><NavigationMap /></Suspense> : null;
+        // The ordinary reader's heartbeat cannot tell us whether NAV is alive.
+        return isTauri() ? <Suspense fallback={loadingFallback}><NavigationMap /></Suspense> : mainWorkspace;
       case 'aggregator':
         return (
           <Suspense

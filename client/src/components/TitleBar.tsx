@@ -1,3 +1,5 @@
+import { useRadarReady } from '@/stores/radarStore';
+import { memoryVersionTitle } from '@/edition';
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Minus, Square, X, Copy, Box } from 'lucide-react';
@@ -27,12 +29,11 @@ export function TitleBar() {
   const [platform] = useState<Platform>(detectPlatform);
   const [iconUrl, setIconUrl] = useState<string | undefined>(undefined);
 
-  const { projectInterface, language, resolveI18nText, basePath, interfaceTranslations } =
+  const { projectInterface, language, basePath, interfaceTranslations } =
     useAppStore(
       useShallow((state) => ({
         projectInterface: state.projectInterface,
         language: state.language,
-        resolveI18nText: state.resolveI18nText,
         basePath: state.basePath,
         interfaceTranslations: state.interfaceTranslations,
       })),
@@ -41,6 +42,7 @@ export function TitleBar() {
   const langKey = getInterfaceLangKey(language);
   const translations = interfaceTranslations[langKey];
 
+  const enhanced = useRadarReady();
   const showCustomTitleBar = isTauri() && platform !== 'macos' && platform !== 'linux';
 
   // 同步自定义标题栏高度变量，供全屏引导、拦截页与弹窗遮罩避让顶部 32px 标题栏
@@ -125,19 +127,6 @@ export function TitleBar() {
     }
   };
 
-  // 计算窗口标题
-  const getWindowTitle = () => {
-    if (!projectInterface) return 'MXU';
-
-    // 优先使用 title 字段（支持国际化），否则使用 name + version
-    if (projectInterface.title) {
-      return resolveI18nText(projectInterface.title, langKey);
-    }
-
-    const version = projectInterface.version;
-    return version ? `${projectInterface.name} ${version}` : projectInterface.name;
-  };
-
   // 浏览器环境不渲染自定义标题栏（标题栏仅用于 Tauri 窗口控制按钮）
   // macOS/Linux 使用原生标题栏，也不渲染
   if (!showCustomTitleBar || !hasCustomTitleBar()) {
@@ -161,7 +150,7 @@ export function TitleBar() {
           )}
         </div>
         <span className="text-xs text-text-secondary px-2 truncate max-w-lg" data-tauri-drag-region>
-          {getWindowTitle()}
+          {memoryVersionTitle(projectInterface?.version, enhanced)}
         </span>
       </div>
 

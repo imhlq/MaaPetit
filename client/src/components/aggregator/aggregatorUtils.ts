@@ -229,10 +229,15 @@ export function getItemDisplayPrice(item: AggregatorItem): number | null {
   const price = Number(value);
   return Number.isFinite(price) && price >= 0 ? price : null;
 }
-export type LocalItemOrder = 'recent' | 'oldest' | 'name' | 'likes';
-/** Sort the loaded page only; the proxy contract does not expose global sorting. */
+export type LocalItemOrder = 'recent' | 'oldest' | 'name' | 'likes' | 'priceAsc' | 'priceDesc';
+/** Sort the loaded listings locally; the proxy has no shop price sort. */
 export function sortClientItems(items: AggregatorItem[], order: LocalItemOrder): AggregatorItem[] {
   return [...items].sort((a, b) => {
+    if (order === 'priceAsc' || order === 'priceDesc') {
+      const left = getItemDisplayPrice(a), right = getItemDisplayPrice(b);
+      if (left === null || right === null) return Number(left === null) - Number(right === null);
+      return order === 'priceAsc' ? left - right : right - left;
+    }
     if (order === 'likes') return getItemLikes(b) - getItemLikes(a);
     if (order === 'name') return String(a.item_name ?? a.flower ?? a.title ?? '').localeCompare(String(b.item_name ?? b.flower ?? b.title ?? ''));
     const time = (item: AggregatorItem) => { const value = Date.parse(String(item.published_at ?? item.created_at ?? '')); return Number.isFinite(value) ? value : 0; };

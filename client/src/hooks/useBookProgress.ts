@@ -1,3 +1,4 @@
+import { useRadarReady } from '@/stores/radarStore';
 import { toast } from 'sonner';
 import { useMemo, useState, type SetStateAction } from 'react';
 import { useRole, useCollection, projectBook, type Book } from '@/stores/collectionStore';
@@ -8,9 +9,11 @@ import type { Member } from '@/services/petitMemory';
 export function useBookProgress<T extends string | number>(
   book: Book, key: string, load: (key: string) => Set<T>, resolve: (item: Member) => T | undefined,
 ) {
-  const role = useRole();
+  const enhanced = useRadarReady();
+  const account = useRole();
+  const role = enhanced ? account : null;
   const scoped = role ? key + '.' + role : key;
-  const snapshot = useCollection(s => s.data);
+  const snapshot = useCollection(s => enhanced ? s.data : null);
   const game = useMemo(() => projectBook(snapshot, book, resolve), [snapshot, book, resolve]);
   const [local, setLocal] = useState(() => ({ key: scoped, values: load(scoped), failed: false }));
   if (local.key !== scoped) setLocal({ key: scoped, values: load(scoped), failed: false });
@@ -33,7 +36,7 @@ export function useBookProgress<T extends string | number>(
     setLocal({ key: scoped, values, failed });
   }
   return { owned, setOwned, saveFailed: local.failed, status: {
-    manualCount: manual.size, planning, setPlanning, count: game.unlocked.size, total: game.total,
+    enhanced, manualCount: manual.size, planning, setPlanning, count: game.unlocked.size, total: game.total,
     unknown: game.unknown, missing: game.missing,
   } };
 }

@@ -1,3 +1,4 @@
+import { useRadarReady } from '@/stores/radarStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -51,6 +52,7 @@ export function DesktopSidebar() {
   const isMobile = useIsMobile();
   const { navigateRootPage, mobileDrawerOpen, setMobileDrawerOpen } = useShell();
   const drawerRef = useRef<HTMLElement>(null);
+  const radarReady = useRadarReady();
   const tauriRuntime = isTauri();
   const [now, setNow] = useState(() => Date.now());
   const closeDrawer = useCallback(() => setMobileDrawerOpen(false), [setMobileDrawerOpen]);
@@ -89,8 +91,9 @@ export function DesktopSidebar() {
   );
 
   const visibleTools = useMemo(
-    () => COMMUNITY_TOOL_ITEMS.filter((item) => !item.desktopOnly || tauriRuntime),
-    [tauriRuntime],
+    () => COMMUNITY_TOOL_ITEMS.filter((item) => (!item.desktopOnly || tauriRuntime) &&
+      (item.page !== 'navigation' || radarReady || currentPage === 'navigation')),
+    [tauriRuntime, radarReady, currentPage],
   );
 
   const resetCountdown = nextDailyResetCountdown(now);

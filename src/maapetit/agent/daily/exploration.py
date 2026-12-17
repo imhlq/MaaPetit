@@ -1739,6 +1739,7 @@ class Exploration(Runtime):
         footprints_on = self._feature_enabled("MaaPetit_Assist_Footprints", False)
         encyclopedia_on = self._feature_enabled("MaaPetit_Assist_Encyclopedia", False)
         harvest_stats_on = self._feature_enabled("MaaPetit_Assist_HarvestStats", True)
+        radar_broadcast_on = self._feature_enabled("MaaPetit_Assist_RadarBroadcast", False)
         if not any((
             dialogue_on,
             pickup_on,
@@ -1754,6 +1755,7 @@ class Exploration(Runtime):
             footprints_on,
             encyclopedia_on,
             harvest_stats_on,
+            radar_broadcast_on,
         )):
             self.log("未开启任何辅助功能，常驻助手已退出。")
             return True
@@ -1905,6 +1907,7 @@ class Exploration(Runtime):
             footprints_on,
             encyclopedia_on,
             harvest_stats_on,
+            radar_broadcast_on,
         )):
             return False
 
@@ -1979,6 +1982,8 @@ class Exploration(Runtime):
             enabled_desc.append("万象收藏自动领取（打开万象收藏或子页时自动领取橙色礼物角标奖励）")
         if harvest_stats_on:
             enabled_desc.append("常驻收获统计（被动记录钓鱼 / 赶海 / 捕虫与焕彩）")
+        if radar_broadcast_on:
+            enabled_desc.append("雷达播报")
         self.log(f"常驻辅助已启动：{'、'.join(enabled_desc)}。")
 
         session = active_session()
@@ -3179,6 +3184,9 @@ class Exploration(Runtime):
                     schedule.checked("encyclopedia", wall_time.monotonic(), acted=enc_acted)
             return True
 
+        from maapetit.agent.radar_broadcast import start_radar_broadcast, stop_radar_broadcast
+
+        radar_stop = start_radar_broadcast(self.log) if radar_broadcast_on else None
         try:
             if session is not None:
                 with session.coalesce_stop_queries(0.2), session.background_observation():
@@ -3190,6 +3198,7 @@ class Exploration(Runtime):
         except TaskStopped:
             return True
         finally:
+            stop_radar_broadcast(radar_stop)
             harvest_coord.finish_all()
             try:
                 from maapetit.agent.telemetry import emit_event, record_task_metrics

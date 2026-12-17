@@ -1,5 +1,5 @@
+import { useRadarReady } from '@/stores/radarStore';
 import { toast } from 'sonner';
-import { isTauri } from '@/utils/paths';
 import { syncCollection, useCollection, useRole } from '@/stores/collectionStore';
 
 export function LoadCodex({ status }: { status: {
@@ -8,7 +8,7 @@ export function LoadCodex({ status }: { status: {
 } }) {
   const { data, busy, duration, saved } = useCollection();
   const role = useRole();
-  if (!isTauri()) return null;
+  if (!useRadarReady()) return null;
   async function load() {
     try {
       const result = await syncCollection();

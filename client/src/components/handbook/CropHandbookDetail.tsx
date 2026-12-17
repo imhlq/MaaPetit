@@ -1,3 +1,4 @@
+import { useRadarReady } from '@/stores/radarStore';
 import { useCollection, useRole } from '@/stores/collectionStore';
 import { useTranslation } from 'react-i18next';
 import { getRecipeName, LEGACY_RECIPE_ID_MAP } from '@/utils/cuisineRecipes';
@@ -32,8 +33,10 @@ interface Props {
 export function CropHandbookDetail({ crop, owned, onToggle, onRadiant, onRecipe }: Props) {
   const { t, i18n } = useTranslation();
   const detail = cropDetails[crop.seedId];
-  const role = useRole();
-  const collection = useCollection(s => s.data);
+  const enhanced = useRadarReady();
+  const account = useRole();
+  const role = enhanced ? account : null;
+  const collection = useCollection(s => enhanced ? s.data : undefined);
   const knownRecipes = readKnownProgress('maapetit-cuisine-owned-v1' + (role ? '.' + role : ''), recipeIds);
   for (const [oldId, id] of Object.entries(LEGACY_RECIPE_ID_MAP)) {
     if (knownRecipes.has(oldId)) knownRecipes.add(id);

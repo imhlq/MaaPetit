@@ -152,7 +152,9 @@ def equip(nav, tool):
         rod = FishingVision(fullscreen=runtime.display_profile == DisplayProfile.FULLSCREEN)
         ready = rod.rod_action_ready
         def switch(frame):
-            return ensure_fishing_rod_equipped(runtime, adapter, rod, frame=frame, max_attempts=2)
+            # Navigation uses hold-and-release. A slot click after closing can cast.
+            return ensure_fishing_rod_equipped(runtime, adapter, rod, frame=frame, max_attempts=2,
+                                               allow_slot_click=False)
         active = rod.is_fishing_rod_equipped
     else:
         raise ValueError("不支持的工具")

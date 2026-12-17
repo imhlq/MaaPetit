@@ -1,4 +1,5 @@
-import { expect, it, vi, afterEach } from 'vitest';
+import { expect, it, vi, afterEach, beforeEach } from 'vitest';
+import { useRadar } from '../src/stores/radarStore';
 import { creatures } from '../src/utils/handbookCreatures';
 import { CUISINE_RECIPES } from '../src/utils/cuisineRecipes';
 import { CROP_CATALOG } from '../src/utils/cropPlantingData';
@@ -7,6 +8,7 @@ import { CROP_PRICE_RANGES } from '../src/services/aggregatorService';
 import { projectBook, syncCollection, useCollection, validateCollection } from '../src/stores/collectionStore';
 import { useAccountStateStore, type AccountView } from '../src/stores/accountStateStore';
 import { readCodex, readCooking } from '../src/services/petitMemory';
+
 vi.mock('../src/services/petitMemory', () => ({ readCodex: vi.fn(), readCooking: vi.fn() }));
 // Public SDK contract only. The live catalog belongs to the independent service.
 const sections = [[101, 139], [102, 96], [103, 82], [301, 85], [302, 93], [401, 157]];
@@ -15,7 +17,25 @@ const members = sections.flatMap(([sub, count]) => Array.from({length: count}, (
   unlocked: i === 0 ? null : i % 2 === 0,
 })));
 const data = { catalog: 'test', captured: '2026-12-12T00:00:00Z', members };
+beforeEach(() => { useRadar.setState({ checked: true, ready: true }); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+it('discards in-flight data when the service is removed and does not query in standard mode', async () => {
+  const info = {account_key:'uninstall', uid:'123456789'} as AccountView;
+  useAccountStateStore.setState({data:info,refresh:async () => info});
+  vi.mocked(readCooking).mockResolvedValueOnce({...data, ingredients: {41001: 1}});
+  await syncCollection('cooking');
+  expect(useCollection.getState().pantry).toBeDefined();
+  vi.mocked(readCodex).mockImplementationOnce(async () => {
+    useRadar.setState({ ready: false });
+    return data;
+  });
+  await expect(syncCollection()).rejects.toThrow();
+  expect(useCollection.getState().pantry).toBeUndefined();
+  expect(useCollection.getState().data).toBeNull();
+  await expect(syncCollection()).rejects.toThrow('unavailable');
+  expect(readCodex).toHaveBeenCalledTimes(1);
+});
 
 it('validates 652 distinct entries and keeps the unsupported crop preview-only', () => {
   expect(validateCollection(data).members).toHaveLength(652);

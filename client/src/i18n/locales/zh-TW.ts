@@ -1797,6 +1797,10 @@ export default {
         shortLabel: '收穫統計',
         hint: '常駐監測獲得提示與煥彩對白，自動統計釣魚、趕海與捕蟲收穫',
       },
+      AssistRadarBroadcast: {
+        label: '雷達播報',
+        hint: '向已設定的實況網頁持續播報人物位置與雷達生物。關閉後網頁保留最後一張地圖。',
+      },
       AssistRhythm: {
         label: '自動節奏挑戰',
         shortLabel: '節奏',

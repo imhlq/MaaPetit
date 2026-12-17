@@ -5,6 +5,7 @@ export type Entry = { sub: number; id: number; name: string };
 export type Capture = { session: string; home?: boolean; start: string; end: string };
 export type Publication = {
   market?: Market & Capture; shop?: IndoorShop & Capture;
+  consignment?: Capture & { listings: { itemId: number; name: string; quantity: number; unitPrice: number }[] };
   errors?: Record<string, string>;
 };
 export const readPublication = () => invoke<Publication>('read_petit_memory', { section: 'publication' });
@@ -12,7 +13,7 @@ export type Quote = { cropName: string; price: number };
 export type Market = { start: string; end: string; quotes: Quote[] };
 
 export type Member = Entry & { unlocked: boolean | null };
-export type Collection = { verifiedUid?: string; members: Member[]; captured: string; catalog: string };
+export type Collection = { verifiedUid?: string; members: Member[]; goods?: Member[]; captured: string; catalog: string };
 export const readCodex = () => invoke<Collection>('read_petit_memory', { section: 'codex' });
 export type Ingredients = Record<number, number>;
 export const readCooking = () =>
@@ -20,11 +21,11 @@ export const readCooking = () =>
 export const readMarket = () => invoke<Market & Capture>('read_petit_memory', { section: 'market' });
 
 export type IndoorShop = {
-  start: string; end: string; names: string[]; skipped: number; uncounted: number;
+  start: string; end: string; names: string[]; itemIds?: Record<string, number>; skipped: number; uncounted: number;
 };
 export const readIndoorShop = () => invoke<IndoorShop & Capture>('read_petit_memory', { section: 'shop' });
 
-function captureWindow(market: { start: string; end: string }, endpoint: 'shop_items' | 'vegetable_prices', now: number) {
+export function captureWindow(market: { start: string; end: string }, endpoint: 'shop_items' | 'vegetable_prices', now: number) {
   const start = Date.parse(market.start);
   const end = Date.parse(market.end);
   if (!(start <= end && end <= now && now - start <= 120000)

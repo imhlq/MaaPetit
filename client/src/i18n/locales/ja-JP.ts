@@ -1839,6 +1839,10 @@ export default {
         shortLabel: '採集統計',
         hint: '獲得トーストと輝き会話を監視し、釣り・潮干狩り・虫取りの成果を自動記録します',
       },
+      AssistRadarBroadcast: {
+        label: 'レーダー配信',
+        hint: '常駐アシスト中、設定済みのライブページにプレイヤーと生き物の位置を配信します。',
+      },
       AssistRhythm: {
         label: '自動リズムチャレンジ',
         shortLabel: 'リズム',

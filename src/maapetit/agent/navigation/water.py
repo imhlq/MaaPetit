@@ -33,6 +33,38 @@ def index(flowers):
     return result
 
 
+def flower_catalog(tables):
+    """Map plants and buds to the same cultivar. Colour tags also occur on ordinary flowers."""
+    rows = tables.get("flowers", {}).get("rows", [])
+    plants = {r["plant"] for r in rows if r.get("product") and r.get("flower")}
+    variants = {r["id"]: "杂交花" in (r.get("tags13") or "").split(",")
+                for r in tables.get("items", {}).get("rows", [])
+                if r["id"] in plants}
+    for r in rows:
+        if r.get("bud") and r["plant"] in variants:
+            variants[r["bud"]] = variants[r["plant"]]
+    return plants, variants
+
+
+def classify_bed(bed, flowers, variants):
+    """Use all visible members, including buds and watered plants, before filtering targets."""
+    hybrid = ordinary = 0
+    for c in bed:
+        flag = variants.get(flowers[c][0])
+        if flag is True:
+            hybrid += 1
+        elif flag is False:
+            ordinary += 1
+    total = len(bed)
+    # An unknown cultivar only blocks classification if it could change the majority.
+    kind = None
+    if hybrid * 2 > total:
+        kind = "mutant"
+    elif total and ordinary * 2 >= total:
+        kind = "ordinary"
+    return dict(bedType=kind, ordinary=ordinary, hybrid=hybrid, unknown=total-ordinary-hybrid)
+
+
 def crop_index(crops, seeds):
     """Keep non-growing forms as occupied cells, without targeting them."""
     plots = {}

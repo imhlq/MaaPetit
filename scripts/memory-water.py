@@ -41,11 +41,19 @@ def refuel(nav, ref):
 
 
 def read(nav, full=False, kind=None):
+    island = getattr(nav, "island", {})
+    if full and not island.get("managedPlants", not island.get("sceneOnly")):
+        raise ValueError("植物状态未载入，请回到室外主画面并刷新地图")
     with field_actions.scanning(nav,'garden' if full else 'water'):
         p = nav.sample()
         if nav.flowers is None:
             raise ValueError("植物反馈不可用")
         flowers = water.index(nav.flowers)
+        if full and kind == "water" and not flowers:
+            with field_actions.scanning(nav, "flowers"):
+                nav.sample()
+                if getattr(nav, "flower_forms", None):
+                    raise ValueError("检测到花株，但浇水状态未载入，请刷新地图")
         if kind is None:
             return p,flowers
         if getattr(nav,"crops",None) is None:
@@ -340,6 +348,11 @@ class DesktopWater:
         self.pos,self.flowers = read(nav,True,kind)
         members = getattr(nav,"water_members",self.flowers)
         self.beds = water.beds(members,minimum=1 if kind=="farm" else 3)
+        self.bed_counts = None
+        if kind == "water":
+            types = [water.classify_bed(b,self.flowers,nav.flower_variants)["bedType"] for b in self.beds]
+            self.bed_counts = dict(ordinary=types.count("ordinary"), mutant=types.count("mutant"),
+                                   unknown=types.count(None))
         self.left = {c for bed in self.beds for c in bed if not self.flowers[c][1]}
         self.total = len(self.left)
         self.steps = None

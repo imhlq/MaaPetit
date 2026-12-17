@@ -1,3 +1,7 @@
+import { syncCollection, useCollection } from '@/stores/collectionStore';
+import { useAccountStateStore } from '@/stores/accountStateStore';
+import { buyableMissing, missingGoods } from './aggregator/missingGoods';
+import { useRadarReady } from '@/stores/radarStore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
@@ -10,18 +14,18 @@ import type { AggregatorChannel, AggregatorFetchRequest, AggregatorItem, Aggrega
 import { AGGREGATOR_CHANNELS, CHANNEL_ENDPOINT_MAP, CHANNEL_OWNER_ENDPOINT, CHANNEL_SITE_URLS, FEATURED_FLOWER_TYPES, PAGE_SIZE_OPTIONS, filterClientItems, sortClientItems, formatCountdownHMS, formatItemTimestamp, getItemAuthorName, getItemAuthorUid, getItemStarCode, getItemLikes, getItemOfferCount, getItemDisplayPrice, nextChannelResetMs, loadSavedViewMode, saveViewMode, copyTextToClipboard, openExternalUrl, getMyWantedOfferIds, setMyWantedOfferId, validateIdentityInput, type AggregatorViewMode, type LocalItemOrder } from './aggregator/aggregatorUtils';
 import { AggregatorDialog, Field, inputClass, buttonClass, primaryClass } from './aggregator/AggregatorDialog';
 import { MemoryCenter } from './aggregator/MemoryCenter';
-import { isTauri } from '@/utils/paths';
 import { IdentityDialog, IdentityFields, IdentitySwitcher, PublishDialog } from './aggregator/AggregatorForms';
-import { useAggregatorFeed, responseBelongsToWindow } from './aggregator/useAggregatorFeed';
+import { useAggregatorFeed, responseBelongsToWindow, canExtend } from './aggregator/useAggregatorFeed';
 import { resolveAggregatorItemIcons } from './aggregator/aggregatorIcons';
 import { AggregatorItemVisual } from './aggregator/AggregatorItemVisual';
 import { SelectDropdown } from './ui/SelectDropdown';
 import { getAggregatorErrorKey, getVegetableReportTarget } from './aggregator/aggregatorUtils';
 
-type Overlay = { type: 'memory' } | { type: 'identity' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
+type Overlay = { type: 'memory'; salesOnly?: boolean } | { type: 'identity' } | { type: 'publish' } | { type: 'confirm'; item: AggregatorItem; action: AggregatorMutateRequest } | { type: 'help'; item: AggregatorItem } | { type: 'offers'; item: AggregatorItem } | { type: 'matches'; items: AggregatorItem[] } | { type: 'report_risk'; item: AggregatorItem } | null;
 const activeStatus = (item: AggregatorItem) => !['closed', 'fulfilled', 'sold_out', 'sold', 'completed'].includes(String(item.status ?? 'active'));
 
 export default function AggregatorPage() {
+  const radarReady = useRadarReady();
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
@@ -30,22 +34,48 @@ export default function AggregatorPage() {
   const [view, setView] = useState<AggregatorViewMode>(loadSavedViewMode), [hiddenIds, setHiddenIds] = useState(getHiddenConsignmentIds), [offerIds, setOfferIds] = useState(getMyWantedOfferIds);
   useEffect(() => { if (!isMobile && mobileMoreOpen) setMobileMoreOpen(false); }, [isMobile, mobileMoreOpen]);
   const [overlay, setOverlay] = useState<Overlay>(null), [busyKeys, setBusyKeys] = useState<string[]>([]);
+  useEffect(() => {
+    if (!radarReady) setOverlay(previous => previous?.type === 'memory' ? null : previous);
+  }, [radarReady]);
   const [localOrder, setLocalOrder] = useState<LocalItemOrder>('recent');
   const pending = useRef(new Set<string>()), liked = useRef(new Set<string>());
   useEffect(() => { const timer = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350); return () => window.clearTimeout(timer); }, [search]);
-  const query = useMemo<AggregatorFetchRequest>(() => ({ endpoint: CHANNEL_ENDPOINT_MAP[channel], page, limit, ...(['shop', 'consignment', 'wanted'].includes(channel) ? { search: debounced } : {}), ...(channel === 'shop' ? { habitat } : {}), ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}), ...(channel === 'featured_flower' ? { flower } : {}) }), [channel, page, limit, debounced, habitat, crop, order, flower]);
-  const feed = useAggregatorFeed(query);
+  const shopping = channel === 'shop' || channel === 'consignment';
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  const book = useCollection(s => s.data);
+  const syncing = useCollection(s => s.busy);
+  const uid = useAccountStateStore(s => s.data?.uid ?? '');
+  const missing = useMemo(() => missingGoods(book), [book]);
+  const crossPage = shopping && (onlyMissing || localOrder === 'priceAsc' || localOrder === 'priceDesc');
+  const requestPage = crossPage ? 1 : page, requestLimit = crossPage ? 50 : limit;
+  const changeOrder = (value: string) => { setPage(1); setLocalOrder(value as LocalItemOrder); };
+  const sortOptions = (['recent', 'oldest', 'name', 'likes'] as const).map(option =>
+    ({ value: String(option), label: t(`aggregator.localSort.${option}`) }));
+  if (shopping) sortOptions.push({ value: 'priceAsc', label: '价格从低到高' }, { value: 'priceDesc', label: '价格从高到低' });
+  async function refreshBook() {
+    try {
+      const result = await syncCollection();
+      if (!result.goods?.length) toast.warning('当前图鉴未包含家具和服装，请更新独立雷达。');
+    } catch { toast.error('图鉴同步失败，请确认游戏和雷达已启动。'); }
+  }
+  const query = useMemo<AggregatorFetchRequest>(() => ({ endpoint: CHANNEL_ENDPOINT_MAP[channel], page: requestPage, limit: requestLimit, ...(['shop', 'consignment', 'wanted'].includes(channel) ? { search: debounced } : {}), ...(channel === 'shop' ? { habitat } : {}), ...(channel === 'vegetable_price' ? { crop, sort: 'price' as const, order } : {}), ...(channel === 'featured_flower' ? { flower } : {}) }), [channel, requestPage, requestLimit, debounced, habitat, crop, order, flower]);
+  const feed = useAggregatorFeed(query, crossPage);
   const response = feed.response && feed.response.endpoint === query.endpoint && responseBelongsToWindow(feed.response, feed.now) ? feed.response : null;
   const filteredItems = filterClientItems(channel, response?.data.items ?? [], { search, hiddenConsignmentIds: new Set(hiddenIds), now: feed.now });
-  const items = channel === 'vegetable_price' ? filteredItems : sortClientItems(filteredItems, localOrder);
+  const owners = getAggregatorOwnerTokens(CHANNEL_OWNER_ENDPOINT[channel], feed.now);
+  const matched = onlyMissing && shopping ? filteredItems.filter(item =>
+    !owners[String(item.id)] && buyableMissing(item, missing, String(uid), feed.now)) : filteredItems;
+  const sorted = channel === 'vegetable_price' ? matched : sortClientItems(matched, localOrder);
+  const total = crossPage ? sorted.length : Number(response?.data.pagination?.total ?? 0);
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const currentPage = crossPage ? Math.min(page, totalPages) : page;
+  const items = crossPage ? sorted.slice((currentPage-1)*limit, currentPage*limit) : sorted;
   const listings = channel === 'vegetable_price'
     ? mergeVegetablePlayers(items).map(player => ({ key: player.key, item: player.items[0], records: player.items, crops: player.crops as CropPrice[] | null }))
     : items.map(item => ({ key: String(item.id), item, records: [item], crops: null as CropPrice[] | null }));
-  const total = Number(response?.data.pagination?.total ?? 0), totalPages = Math.max(1, Math.ceil(total / limit));
-  const owners = getAggregatorOwnerTokens(CHANNEL_OWNER_ENDPOINT[channel], feed.now);
   const cooldown = Math.max(0, Math.ceil(((response?.cooldownUntil ?? 0) - feed.now) / 1000));
   const nextReset = nextChannelResetMs(channel, feed.now);
-  const switchChannel = (next: AggregatorChannel) => { setChannel(next); setPage(1); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null); };
+  const switchChannel = (next: AggregatorChannel) => { setOnlyMissing(false); setChannel(next); setPage(1); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setLocalOrder('recent'); setOverlay(null); };
   const copy = async (value: string) => { if (await copyTextToClipboard(value)) toast.success(t('aggregator.copied')); else toast.error(t('aggregator.copyFailed')); };
   const run = useCallback(async (key: string, request: AggregatorMutateRequest, refresh = true) => {
     if (pending.current.has(key)) return false;
@@ -120,8 +150,8 @@ export default function AggregatorPage() {
   const listingActions = (records: AggregatorItem[]) => channel === 'vegetable_price'
     ? <div className="space-y-2">{records.map(record => <div key={String(record.id)} data-vegetable-record={String(record.id)} className="flex flex-wrap items-center justify-between gap-2">{records.length > 1 && <span className="text-xs text-text-secondary">{parseCropsData(record.crops_data).map(price => price.crop).join(' / ') || String(record.related_name ?? record.title ?? '')}</span>}{itemActions(record)}</div>)}</div>
     : itemActions(records[0]);
-  const clearAllFilters = () => { setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setHabitat(false); setPage(1); };
-  const hasActiveFilters = Boolean(search.trim() || debounced.trim() || crop || flower || habitat);
+  const clearAllFilters = () => { setOnlyMissing(false); setSearch(''); setDebounced(''); setCrop(''); setFlower(''); setHabitat(false); setPage(1); };
+  const hasActiveFilters = Boolean(onlyMissing || search.trim() || debounced.trim() || crop || flower || habitat);
 
   return <section className="aggregator-surface flex-1 min-h-0 flex flex-col w-full bg-bg-canvas text-text-primary overflow-hidden" aria-label={t('aggregator.tabTitle')} data-testid="aggregator-page">
     <header className="mp-page-header">
@@ -134,7 +164,7 @@ export default function AggregatorPage() {
         </div>
       </div>
       <div className="mp-page-header-right">
-        {isTauri() && <button className="mp-btn mp-btn-sm" onClick={() => setOverlay({ type: 'memory' })}>本星发布中心</button>}
+        {radarReady && <button className="mp-btn mp-btn-sm" onClick={() => setOverlay({ type: 'memory' })}>本星发布中心</button>}
         {isMobile ? (
           <>
             <button className="mp-icon-btn" disabled={feed.loading || cooldown > 0 || feed.resetPending} onClick={() => void feed.load(true)} title={cooldown ? `${cooldown}s` : t('aggregator.refresh')} aria-label={t('aggregator.refresh')}><RefreshCw className={`w-3.5 h-3.5 ${feed.loading ? 'animate-spin' : ''}`} /></button>
@@ -159,7 +189,7 @@ export default function AggregatorPage() {
             {channel === 'vegetable_price' ? (
               <SelectDropdown align="end" ariaLabel={t('aggregator.sort')} value={order} onChange={val => { setOrder(val as 'asc' | 'desc'); setPage(1); }} className="w-[108px] shrink-0" triggerClassName="!h-8 !px-2 text-xs" minMenuWidth={128} options={[{ value: 'desc', label: t('aggregator.priceDesc') }, { value: 'asc', label: t('aggregator.priceAsc') }]} />
             ) : (
-              <SelectDropdown align="end" ariaLabel={t('aggregator.pageSort')} value={localOrder} onChange={val => setLocalOrder(val as LocalItemOrder)} className="w-[122px] shrink-0" triggerClassName="!h-8 !px-2 text-xs" minMenuWidth={144} options={(['recent', 'oldest', 'name', 'likes'] as const).map(option => ({ value: option, label: t(`aggregator.localSort.${option}`) }))} />
+              <SelectDropdown align="end" ariaLabel={t('aggregator.pageSort')} value={localOrder} onChange={changeOrder} className="w-[122px] shrink-0" triggerClassName="!h-8 !px-2 text-xs" minMenuWidth={144} options={sortOptions} />
             )}
             <div className="mp-segmented shrink-0">{(['card', 'list'] as const).map(mode => <button key={mode} type="button" title={t(`aggregator.${mode}View`)} aria-label={t(`aggregator.${mode}View`)} aria-pressed={view === mode} className={`mp-segmented-item !px-2 ${view === mode ? 'is-active' : ''}`} onClick={() => { setView(mode); saveViewMode(mode); }}>{mode === 'card' ? <LayoutGrid className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}</button>)}</div>
           </div>
@@ -181,7 +211,7 @@ export default function AggregatorPage() {
           {channel === 'vegetable_price' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!crop ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(''); setPage(1); }}>{t('aggregator.all')}</button>{feed.crops.map(c => <button key={c} className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${crop === c ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setCrop(c); setPage(1); }}>{c}</button>)}</div>}
           {channel === 'vegetable_price' && <><SelectDropdown align="start" ariaLabel={t('aggregator.sort')} value={order} onChange={val => { setOrder(val as 'asc' | 'desc'); setPage(1); }} className="min-w-[116px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={132} options={[{ value: 'desc', label: t('aggregator.priceDesc') }, { value: 'asc', label: t('aggregator.priceAsc') }]} /><button className="mp-btn mp-btn-sm shrink-0" disabled={busyKeys.includes('export') || feed.resetPending} onClick={() => void exportPrices()}><Download className="w-3.5 h-3.5" />{t('aggregator.export')}</button></>}
           {channel === 'featured_flower' && <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"><button className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${!flower ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(''); setPage(1); }}>{t('aggregator.all')}</button>{FEATURED_FLOWER_TYPES.map(f => <button key={f} className={`h-7 px-3 rounded-full border text-xs transition-colors whitespace-nowrap shrink-0 ${flower === f ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold' : 'border-border bg-bg-elevated text-text-secondary hover:text-text-primary'}`} onClick={() => { setFlower(f); setPage(1); }}>{f}</button>)}</div>}
-          {channel !== 'vegetable_price' && <SelectDropdown ariaLabel={t('aggregator.pageSort')} value={localOrder} onChange={val => setLocalOrder(val as LocalItemOrder)} className="min-w-[132px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={152} options={(['recent', 'oldest', 'name', 'likes'] as const).map(option => ({ value: option, label: t(`aggregator.localSort.${option}`) }))} />}
+          {channel !== 'vegetable_price' && <SelectDropdown ariaLabel={t('aggregator.pageSort')} value={localOrder} onChange={changeOrder} className="min-w-[132px] shrink-0" triggerClassName="!h-8 text-xs" minMenuWidth={152} options={sortOptions} />}
           {channel === 'consignment' && hiddenIds.length > 0 && <button className="mp-btn mp-btn-sm mp-btn-ghost text-accent shrink-0" onClick={() => { hiddenIds.forEach(id => setConsignmentHidden(id, false)); setHiddenIds([]); }}>{t('aggregator.restoreHidden', { count: hiddenIds.length })}</button>}
           <button type="button" className="mp-btn mp-btn-sm mp-btn-ghost shrink-0" onClick={clearAllFilters}>{t('aggregator.clearFilters')}</button>
         </div>
@@ -191,6 +221,31 @@ export default function AggregatorPage() {
         </div>
       </div>
       )}
+
+      {shopping && (radarReady || book || onlyMissing) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
+          <button type="button" aria-pressed={onlyMissing} className={onlyMissing ? 'mp-btn mp-btn-sm mp-btn-primary' : 'mp-btn mp-btn-sm'}
+            onClick={() => {
+              setPage(1); setOnlyMissing(!onlyMissing);
+              if (!onlyMissing && !book?.goods?.length && radarReady && !syncing) void refreshBook();
+            }}>
+            {onlyMissing && <Check className="w-3.5 h-3.5" />}只看可买未收集{onlyMissing && book ? ` · ${total} 条` : ''}
+          </button>
+          {radarReady && <button type="button" className="mp-btn mp-btn-sm" disabled={syncing} onClick={() => void refreshBook()}>
+            {syncing ? '同步中…' : '同步图鉴'}
+          </button>}
+          {onlyMissing && <span role="status">{!book ? (syncing ? '正在读取图鉴…' : '请先同步图鉴') :
+            !book.goods?.length ? '当前图鉴缺少家具和服装数据' :
+            `图鉴 ${new Date(book.captured).toLocaleString()} · 仅显示明确未收集的在售商品`}</span>}
+        </div>
+      )}
+      {crossPage && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+        {feed.loading ? '正在汇总各页商品…' : feed.error ? '部分商品未能载入，请刷新重试' : ''}
+        在已载入的 {response?.data.items.length ?? 0} 条中筛选和排序
+        {(localOrder === 'priceAsc' || localOrder === 'priceDesc') && ' · 缺价排在最后'}
+        {response && canExtend(response) && <button type="button" className="mp-btn mp-btn-sm"
+          disabled={feed.loading} onClick={() => void feed.load(false, true)}>继续加载</button>}
+      </div>}
 
       {channel === 'vegetable_price' && (
         <div role="note" className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] border border-warning/40 bg-warning/10 text-xs text-text-primary">
@@ -263,7 +318,7 @@ export default function AggregatorPage() {
         <span className="hidden sm:inline font-mono truncate">{response?.windowKey || aggregatorWindowKey(query.endpoint, feed.now) || t('aggregator.rolling')}</span>
         {feed.status && <><span aria-hidden="true" className="hidden md:inline">·</span><span className="hidden md:inline tabular-nums">{t('aggregator.cacheStats', { hits: feed.status.totalCacheHits, requests: feed.status.totalUpstreamRequests })}</span></>}
       </div>
-      <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={page <= 1 || feed.loading} onClick={() => setPage(p => p - 1)}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{page} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={page >= totalPages || feed.loading} onClick={() => setPage(p => p + 1)}><ChevronRight className="w-3.5 h-3.5" /></button></div>
+      <div className="flex items-center gap-1.5 md:gap-2 shrink-0"><SelectDropdown ariaLabel={t('aggregator.pageSize')} value={String(limit)} onChange={val => { setLimit(Number(val)); setPage(1); }} className="hidden sm:block w-[96px]" triggerClassName="!h-7 text-xs" minMenuWidth={108} options={PAGE_SIZE_OPTIONS.map(n => ({ value: String(n), label: t('aggregator.perPage', { count: n }) }))} /><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.previousPage')} disabled={currentPage <= 1 || feed.loading} onClick={() => setPage(currentPage - 1)}><ChevronLeft className="w-3.5 h-3.5" /></button><span className="tabular-nums text-text-primary font-medium">{currentPage} / {totalPages}</span><button className="mp-icon-btn !w-7 !h-7" aria-label={t('aggregator.nextPage')} disabled={currentPage >= totalPages || feed.loading} onClick={() => setPage(currentPage + 1)}><ChevronRight className="w-3.5 h-3.5" /></button></div>
     </footer>
     {isMobile && mobileMoreOpen && (
       <MobileSheet open onClose={() => setMobileMoreOpen(false)} title={t('aggregator.tabTitle', '聚合站')}>
@@ -280,8 +335,8 @@ export default function AggregatorPage() {
       </MobileSheet>
     )}
     {overlay?.type === 'identity' && <IdentityDialog onClose={() => setOverlay(null)} />}
-    {overlay?.type === 'memory' && <MemoryCenter onClose={() => setOverlay(null)} refresh={() => void feed.load(true)} />}
-    {overlay?.type === 'publish' && <PublishDialog openCenter={() => setOverlay({ type: 'memory' })} key={channel} channel={channel} onClose={() => setOverlay(null)} onPublished={published} />}
+    {radarReady && overlay?.type === 'memory' && <MemoryCenter salesOnly={overlay.salesOnly} onClose={() => setOverlay(null)} refresh={() => void feed.load(true)} />}
+    {overlay?.type === 'publish' && <PublishDialog openCenter={radarReady ? () => setOverlay({ type: 'memory', salesOnly: channel === 'consignment' }) : undefined} key={channel} channel={channel} onClose={() => setOverlay(null)} onPublished={published} />}
     {overlay?.type === 'report_risk' && (
       <AggregatorDialog
         title={t('aggregator.reportRiskDialogTitle')}

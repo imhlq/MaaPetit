@@ -29,10 +29,19 @@ class Session:
             elif self.api.release != radar.current().name:
                 raise radar.Unavailable("changed")
             client = self.api.client
-            if self.channel is None:
+            reused = self.channel is not None
+            if not reused:
                 self.channel = client.connect()
             if action == "status":
-                info = client.hello(self.channel)
+                try:
+                    info = client.hello(self.channel)
+                except (OSError, EOFError):
+                    # A restarted broker invalidates idle pipes. Retry only the handshake.
+                    if not reused:
+                        raise
+                    self.close()
+                    self.channel = client.connect()
+                    info = client.hello(self.channel)
                 return dict(ready=True, version=info["version"], protocol=info["protocol"],
                             capabilities=info["capabilities"])
             return client.rpc(self.channel, op="query", section=action)

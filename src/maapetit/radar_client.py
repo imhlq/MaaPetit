@@ -1,4 +1,4 @@
-"""Optional, per-user PetitRadar API v1. Never search the checkout or PATH."""
+"""Optional PetitRadar API v1. Only use explicit or app-relative installation roots."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -18,6 +18,7 @@ PROTOCOL = 1
 SECTIONS = ("codex", "cooking", "market", "shop", "publication")
 CAPABILITIES = (*SECTIONS, "navigation", "broadcast")
 _LOCK = RLock()
+APP_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Unavailable(RuntimeError):
@@ -31,14 +32,20 @@ class SDK(NamedTuple):
 
 
 def home() -> Path:
-    override = os.environ.get("PETITRADAR_HOME")
+    # Match the desktop marker check. Never resolve relative to the launch CWD.
+    settings = APP_ROOT / "config/petit-radar.txt"
+    override = settings.read_text(encoding="utf-8").strip() if settings.is_file() else ""
+    override = override or os.environ.get("PETITRADAR_HOME")
     local = os.environ.get("LOCALAPPDATA")
     if override:
         path = Path(override)
-    elif local:
-        path = Path(local) / "PetitRadar"
     else:
-        raise Unavailable("missing")
+        candidates = [APP_ROOT / "PetitRadar", APP_ROOT.parent / "PetitRadar.Runtime"]
+        if local:
+            candidates.append(Path(local) / "PetitRadar")
+        path = next((p for p in candidates if p.is_absolute() and (p / "current.json").is_file()), None)
+        if path is None:
+            raise Unavailable("missing")
     if not path.is_absolute() or str(path).startswith("\\\\"):
         raise Unavailable("invalid")
     return path.resolve()

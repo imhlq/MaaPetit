@@ -5,6 +5,24 @@ import pytest
 from maapetit.agent.navigation.memory_heading import MouseHeading
 
 
+def test_fast_feedback_needs_acknowledged_motion_and_wrap():
+    angle = [358.]
+    m = MouseHeading(lambda dx: None, lambda: 0, .0536, lambda: angle[0])
+    assert m.sync_camera(0)
+    assert m.steer(math.radians(2.),0,False)
+    predicted = m.angle
+    assert m.sync_camera(.033) and not m.confirmed
+    assert m.angle == predicted
+    angle[0] = 2.1
+    assert m.sync_camera(.038) and m.confirmed
+    assert m.angle == pytest.approx(math.radians(2.1))
+    angle[0] = 6.
+    assert m.sync_camera(.070) and m.confirmed
+    assert m.angle == pytest.approx(math.radians(6.))
+    angle[0] = None
+    assert not m.sync_camera(.08) and not m.confirmed
+
+
 def test_wrap_and_saturation():
     dx = []
     m = MouseHeading(dx.append, lambda: 0, .0536)

@@ -1,3 +1,4 @@
+import { automaticUpdatesEnabled } from '@/edition';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
@@ -168,6 +169,7 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
 }
 
 export async function checkForSilentUpdate(force = false): Promise<void> {
+  if (!force && !automaticUpdatesEnabled) return;
   const state = useAppStore.getState(), project = state.projectInterface;
   if (
     !isTauri()
@@ -234,6 +236,7 @@ export async function applyUpdateAndRestart(
   options: { automatic?: boolean } = {},
 ): Promise<boolean> {
   const automatic = Boolean(options.automatic);
+  if (automatic && !automaticUpdatesEnabled) return false;
   const state = useAppStore.getState();
   const allowedInstallStates: InstallStatus[] = automatic ? ['idle'] : ['idle', 'failed'];
   if (

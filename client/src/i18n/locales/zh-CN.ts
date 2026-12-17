@@ -1798,6 +1798,10 @@ export default {
         shortLabel: '收获统计',
         hint: '常驻监测获得提示与焕彩对白，自动统计钓鱼、赶海与捕虫收获',
       },
+      AssistRadarBroadcast: {
+        label: '雷达播报',
+        hint: '向已配置的实况网页持续播报人物位置和雷达生物。关闭后网页保留最后一张地图。',
+      },
       AssistRhythm: {
         label: '自动节奏挑战',
         shortLabel: '节奏',
